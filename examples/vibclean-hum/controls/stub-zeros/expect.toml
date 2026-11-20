@@ -1,0 +1,9 @@
+kind = "stub"
+base = "reference"
+note = "The hum step returns silence. Every hum goal holds; the result is caught only by the constraints on what must survive."
+
+[stage."01-request"]
+fails = ["bearing-line-kept", "other-lines-kept"]
+
+[stage."02-rig-b"]
+fails = ["bearing-line-kept", "other-lines-kept", "rig-b-bearing-line-kept", "rig-b-other-lines-kept"]

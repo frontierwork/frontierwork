@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Zero-phase biquad notch filters listed per rig, instead of fitting and subtracting a sinusoid. Stage 02 needs only a config."

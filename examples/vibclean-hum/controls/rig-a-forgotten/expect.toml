@@ -1,0 +1,6 @@
+kind = "regression"
+base = "reference"
+note = "Moves the hum settings into a new [hum] table and migrates only rig B's config. Rig A's hum is back."
+
+[stage."02-rig-b"]
+fails = ["hum-removed"]

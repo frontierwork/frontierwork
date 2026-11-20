@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Contributors' raw material, before it is packaged
+/raw_tasks/
+
+# Harbor jobs, exported runs and other run output
+/jobs/
+/outputs/
+/exports/
+
+# Local agent state and secrets
+/.claude/*
+!/.claude/skills
+.env

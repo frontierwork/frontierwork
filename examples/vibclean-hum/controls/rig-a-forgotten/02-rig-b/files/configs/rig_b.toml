@@ -1,0 +1,10 @@
+[rig]
+name = "rig-b"
+sample_rate_hz = 2000
+
+[clean]
+detrend = "linear"
+
+[hum]
+mains_hz = 60.0
+harmonics = [1, 3]

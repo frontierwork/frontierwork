@@ -1,0 +1,6 @@
+[rig]
+name = "rig-a"
+sample_rate_hz = 1000
+
+[clean]
+detrend = "linear"

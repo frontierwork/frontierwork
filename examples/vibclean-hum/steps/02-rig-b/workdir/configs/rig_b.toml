@@ -1,0 +1,6 @@
+[rig]
+name = "rig-b"
+sample_rate_hz = 2000
+
+[clean]
+detrend = "linear"
