@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -95,6 +96,9 @@ def build(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR) -> str:
     command = ["build", "-q", "-t", image_name]
     if platform:
         command += ["--platform", platform]
+    mirror = os.environ.get("FW_APT_MIRROR")
+    if mirror:
+        command += ["--build-arg", f"APT_MIRROR={mirror}"]
     done = _docker(command + ["-f", "-", str(image_dir)], dockerfile(platform or host_platform(), image_dir))
     if done.returncode != 0:
         raise ImageError(f"docker build of {image_name} failed: {done.stderr.strip()[-3000:]}")
@@ -126,6 +130,8 @@ def check(report, image_dir: Path = spec.IMAGE_DIR) -> None:
         report.add("image-from-digest", path, ", ".join(froms))
     if not SNAPSHOT_RE.search(source) or SNAPSHOT_SOURCE not in source:
         report.add("image-apt-snapshot", path)
+    if ("ARG", "APT_MIRROR=") not in rows:
+        report.add("image-apt-mirror", path)
     if not rows or rows[-1] != ("WORKDIR", spec.WORKSPACE):
         report.add("image-workdir", path)
     if any(keyword == "ADD" for keyword, _ in rows):

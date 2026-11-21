@@ -6,6 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import agents
 from . import check as check_mod
 from . import export as export_mod
 from . import image, record, replay, rules, spec
@@ -123,6 +124,28 @@ def cmd_image(args) -> int:
     return 0
 
 
+def cmd_fetch(args) -> int:
+    sources = agents.load()
+    platform = args.platform or agents.image_platform()
+    names = args.agents or list(sources)
+    if args.version not in (None, agents.LATEST) and len(names) != 1:
+        raise agents.AgentError("--version with a number takes one agent")
+    for agent in names:
+        if agent not in sources:
+            raise agents.AgentError(f"{agents.SOURCES}: no agent {agent}")
+        version = args.version or sources[agent].version
+        version = agents.latest(sources[agent]) if version == agents.LATEST else version
+        state = "already there" if agents.cached(sources[agent], version, platform) else "downloaded"
+        programs = agents.fetch(sources[agent], version, platform)
+        home = agents.directory(sources[agent], version, platform).relative_to(spec.REPO_ROOT)
+        print(f"{agent} {version} {platform}: {', '.join(programs)} in {home} ({state})")
+    return 0
+
+
+def cmd_run(args) -> int:
+    return agents.run(args.agent, args.arguments)
+
+
 def cmd_rules(args) -> int:
     width = max(len(rule_id) for rule_id in rules.RULES)
     for scope in rules.SCOPES:
@@ -178,6 +201,17 @@ def _image_arguments(p) -> None:
     p.add_argument("--dockerfile", action="store_true", help="print the generated Dockerfile and exit")
 
 
+def _fetch_arguments(p) -> None:
+    p.add_argument("agents", nargs="*", help="agent names (default: every agent in images/agents.toml)")
+    p.add_argument("--platform", help="Docker platform, e.g. linux/amd64 (default: the image's on this machine)")
+    p.add_argument("--version", help="latest, or the version of one agent, e.g. 1.2.3 (default: the one in images/agents.toml)")
+
+
+def _run_arguments(p) -> None:
+    p.add_argument("agent", help="Harbor agent name")
+    p.add_argument("arguments", nargs=argparse.REMAINDER, help="every other `harbor run` argument")
+
+
 def _no_arguments(p) -> None:
     return None
 
@@ -189,6 +223,8 @@ COMMANDS = {
     "admit": (cmd_admit, _admit_arguments, "replay nop, reference and control runs and judge them"),
     "export": (cmd_export, _export_arguments, "write an admission run as a Harbor task for the oracle agent"),
     "image": (cmd_image, _image_arguments, "build the image every Linux task starts from"),
+    "fetch": (cmd_fetch, _fetch_arguments, "download the agents into cache/"),
+    "run": (cmd_run, _run_arguments, "harbor run with the agent mounted from cache/"),
     "rules": (cmd_rules, _no_arguments, "print every rule with its id"),
     "check": (cmd_check, _no_arguments, "run every check of this repository; CI runs the same command"),
 }

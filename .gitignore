@@ -16,6 +16,9 @@ __pycache__/
 /outputs/
 /exports/
 
+# Agent programs downloaded by `python3 -m frontierwork fetch`
+/cache/
+
 # Local agent state and secrets
 /.claude/*
 !/.claude/skills

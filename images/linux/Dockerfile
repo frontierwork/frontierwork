@@ -3,11 +3,18 @@ FROM ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451
 ENV APT_SNAPSHOT=20261120T000000Z
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Etc/UTC
 
-RUN sed -i -E \
-      -e "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#" \
-      -e "s#http://ports\.ubuntu\.com/ubuntu-ports/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#" \
+ARG APT_MIRROR=
+
+RUN base="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" \
+    && if [ -n "${APT_MIRROR}" ]; then \
+         case "$(dpkg --print-architecture)" in amd64) kind=ubuntu ;; *) kind=ubuntu-ports ;; esac; \
+         base="https://${APT_MIRROR}/${kind}/"; \
+       fi \
+    && sed -i -E \
+      -e "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#${base}#" \
+      -e "s#http://ports\.ubuntu\.com/ubuntu-ports/?#${base}#" \
       /etc/apt/sources.list.d/ubuntu.sources \
-    && grep -q "snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" /etc/apt/sources.list.d/ubuntu.sources \
+    && grep -qF "${base}" /etc/apt/sources.list.d/ubuntu.sources \
     && ! grep -Eq "(archive|security|ports)\.ubuntu\.com" /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update \
     && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
@@ -44,9 +51,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fonts-liberation=1:2.1.5-3 \
       fonts-noto-cjk=1:20230817+repack1-3 \
       chromium=156.0.8078.73-1xtradeb1.2404.1 \
+      nodejs=18.19.1+dfsg-6ubuntu5 \
+      npm=9.2.0~ds1-2 \
+      ripgrep=14.1.0-1 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN for p in python3 git curl Xvfb startxfce4 xfce4-terminal xdotool wmctrl import chromium pgrep pkill; do \
+RUN for p in python3 git curl node npm rg Xvfb startxfce4 xfce4-terminal xdotool wmctrl import chromium pgrep pkill; do \
       command -v "$p" >/dev/null || { echo "missing $p"; exit 1; }; \
     done \
     && test -x /usr/bin/chromium

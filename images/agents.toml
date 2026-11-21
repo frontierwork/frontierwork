@@ -1,0 +1,36 @@
+[claude-code]
+version = "2.1.329"
+command = "claude"
+target = "/usr/local/bin"
+latest = "https://downloads.claude.ai/claude-code-releases/latest"
+
+[claude-code.env]
+DISABLE_AUTOUPDATER = "1"
+
+[claude-code.platforms."linux/amd64".claude]
+url = "https://downloads.claude.ai/claude-code-releases/{version}/linux-x64/claude"
+
+[claude-code.platforms."linux/arm64".claude]
+url = "https://downloads.claude.ai/claude-code-releases/{version}/linux-arm64/claude"
+
+[codex]
+version = "0.171.0"
+command = "codex"
+target = "/usr/local/bin"
+latest = "https://github.com/openai/codex/releases/latest"
+
+[codex.platforms."linux/amd64".codex]
+url = "https://github.com/openai/codex/releases/download/rust-v{version}/codex-x86_64-unknown-linux-musl.tar.gz"
+member = "codex-x86_64-unknown-linux-musl"
+
+[codex.platforms."linux/amd64".codex-code-mode-host]
+url = "https://github.com/openai/codex/releases/download/rust-v{version}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"
+member = "codex-code-mode-host-x86_64-unknown-linux-musl"
+
+[codex.platforms."linux/arm64".codex]
+url = "https://github.com/openai/codex/releases/download/rust-v{version}/codex-aarch64-unknown-linux-musl.tar.gz"
+member = "codex-aarch64-unknown-linux-musl"
+
+[codex.platforms."linux/arm64".codex-code-mode-host]
+url = "https://github.com/openai/codex/releases/download/rust-v{version}/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz"
+member = "codex-code-mode-host-aarch64-unknown-linux-musl"

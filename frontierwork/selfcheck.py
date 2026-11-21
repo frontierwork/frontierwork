@@ -7,14 +7,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import packages, rules, spec, sync, text
+from . import agents, packages, rules, spec, sync, text
 
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
     "README.md", "README_zh.md", "examples", "frontierwork", "images", "pyproject.toml",
     "skills", "tasks", "tests",
 )
-LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks")
+LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
+IGNORE = ".gitignore"
 LOCAL_SUFFIX = ".egg-info"
 SKIPPED = (".git", ".claude", *spec.IGNORED_NAMES, *LOCAL)
 DOCUMENTS = (
@@ -121,6 +122,14 @@ def check_entries(report, root: Path) -> None:
             report.add("repo-entries", path)
 
 
+def check_ignored(report, root: Path) -> None:
+    path = root / IGNORE
+    ignored = {line.strip().strip("/") for line in text.read(path).splitlines()} if path.is_file() else set()
+    for name in LOCAL:
+        if name not in ignored:
+            report.add("repo-local-ignored", path, name)
+
+
 def check_pointer(report, root: Path) -> None:
     path = root / "CLAUDE.md"
     if not path.is_file() or text.read(path).strip() != POINTER:
@@ -201,7 +210,7 @@ def check_tests(report, root: Path) -> None:
 
 
 def check(report, root: Path, commands) -> None:
-    for run in (check_comments, check_stdlib, check_documents, check_entries, check_pointer, check_packages,
-                check_ci, check_secrets):
+    for run in (check_comments, check_stdlib, check_documents, check_entries, check_ignored, check_pointer,
+                check_packages, agents.check, check_ci, check_secrets):
         run(report, root)
     check_references(report, root, commands)

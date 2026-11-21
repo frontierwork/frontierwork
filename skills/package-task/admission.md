@@ -72,8 +72,9 @@ python3 -m frontierwork admit tasks/<task-id> --harbor <job-dir>...   # judge Ha
 
 Replay on this machine is right only when the toolchain is installed here; use
 it while writing checks. `--docker` builds `environment/` and replays inside
-it as root with the network off, the way the Harbor verifier runs. `--docker`
-is the result that counts.
+it as root with the network off, the way the Harbor verifier runs. When the task has `setup.sh` and `ready.sh`,
+it runs them first, as Harbor does before the agent starts. `--docker` is the
+result that counts.
 
 ## Reading the report
 
@@ -101,6 +102,7 @@ rule, the run, and in parentheses the constraints concerned. The last line is `a
 | `admit-check-crashed` | A check raised an exception | The check assumes well-formed output | Turn the assumption into `ctx.require` |
 | `admit-constraint-never-fails` | No run fails a constraint | No control violates it | Add one |
 | `admit-package-missing` | The image lacks a package the task declares | The image was built before the package was added, or the package leaves this platform out | `python3 -m frontierwork image`; otherwise replay on a platform the package lists |
+| `admit-hooks-replay` | `setup.sh` fails, `ready.sh` does not succeed within 90 seconds, or `tests/test.sh` writes no reward or stops the main process, when replayed in the image with the network off | The script needs the network or a program the image lacks | Make `setup.sh` self-contained and have `ready.sh` test only what the machine needs |
 | `admit-replay-failed` | A run could not be replayed or graded | A broken `remove.txt`, a grader that exits 2, a failed image build | Read the detail; the task's own files are at fault |
 | `admit-validate-first` | `validate` reports an error | The task is not well formed | Fix the static findings listed with it |
 

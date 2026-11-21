@@ -217,6 +217,28 @@ def _check_layout(task, r):
         r.add("layout-generated", None, str(exc))
 
 
+def _check_hooks(task, r):
+    env = task.path / "environment"
+    hooks = [env / name for name in spec.ENVIRONMENT_HOOKS]
+    present = [p for p in hooks if p.is_file()]
+    if present and len(present) < len(hooks):
+        r.add("env-hooks-pair", env, ", ".join(p.name for p in hooks if not p.is_file()) + " is missing")
+    for path in present:
+        if not path.stat().st_mode & 0o111:
+            r.add("env-hooks-executable", path)
+        found = GRADER_WORDS_RE.search(text.read(path))
+        if found:
+            r.add("env-hooks-no-grading", path, found.group(0))
+        lines = text.comments(path)
+        if lines:
+            r.add("layout-no-comments", path, "line " + ", ".join(map(str, lines)))
+    cfg = _table(task.config.get("environment"))
+    declared = _table(cfg.get("healthcheck")).get("command", "") if "healthcheck" in cfg else None
+    wanted = spec.READY_COMMAND if (env / "ready.sh").is_file() else None
+    if declared != wanted:
+        r.add("config-healthcheck", task.path / "task.toml", f"healthcheck command is {declared!r}; expected {wanted!r}")
+
+
 def validate(task_dir: Path, base: Path | None = None) -> rules.Report:
     task_dir = Path(task_dir).resolve()
     report = rules.Report(base or task_dir.parent, task_dir.name)
@@ -225,7 +247,7 @@ def validate(task_dir: Path, base: Path | None = None) -> rules.Report:
     except spec.TaskError as exc:
         report.add("layout-readable", None, str(exc))
         return report
-    for check in (_check_config, _check_environment, _check_request, _check_constraints,
+    for check in (_check_config, _check_environment, _check_hooks, _check_request, _check_constraints,
                   _check_controls, _check_layout):
         check(task, report)
     return report

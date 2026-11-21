@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import shutil
+import tarfile
 import unittest
 from pathlib import Path
 
 from support import Scratch, TaskCopy, append, cli, edit, ideal, rule_ids, write
 
-from frontierwork import image, record, replay, rules, spec, sync, text, validate
+from frontierwork import agents, image, record, replay, rules, spec, sync, text, validate
 
 NAME = f"{spec.ORG}/vibclean-hum"
 
@@ -127,7 +130,7 @@ class Commands(TaskCopy):
         task = self.tmp / "demo-task"
         for rel in ("task.toml", "README.md", "environment/Dockerfile", "environment/workspace",
                     "tests/grade.py", "tests/constraints.toml", "tests/checks.py", "controls",
-                    "instruction.md", "tests/test.sh", "solution/solve.sh"):
+                    "instruction.md", "tests/test.sh", "solution/solve.sh", "environment/entrypoint.sh"):
             self.assertTrue((task / rel).exists(), rel)
         self.assertIn('name = "frontierwork/demo-task"', (task / "task.toml").read_text(encoding="utf-8"))
         found = validate.validate(task).ids()
@@ -201,6 +204,205 @@ class Image(Scratch):
         report = rules.Report(image_dir, ".")
         image.check(report, image_dir)
         self.assertEqual(report.lines(), [])
+
+
+def archive(member: str, content: bytes) -> bytes:
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as out:
+        entry = tarfile.TarInfo(member)
+        entry.size = len(content)
+        out.addfile(entry, io.BytesIO(content))
+    return packed.getvalue()
+
+
+class Served(io.BytesIO):
+    def __init__(self, content: bytes = b"", url: str = "", length: int | None = None):
+        super().__init__(content)
+        self.url = url
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+
+class Agents(Scratch):
+    PROGRAM = b"program\n"
+    HELPER = b"helper\n"
+    PLATFORM = "linux/arm64"
+    HOME = "cache/agents/tool"
+
+    def source(self, names=("tool",), member: str = "") -> agents.Source:
+        rows = ['[tool]', 'version = "1.2.3"', 'command = "tool"', 'target = "/usr/local/bin"', 'latest = "https://example.org/latest"',
+                '[tool.env]', 'QUIET = "1"']
+        for platform in spec.PLATFORMS:
+            for name in names:
+                rows += [f'[tool.platforms."{platform}".{name}]', f'url = "https://example.org/{{version}}/{name}"']
+                rows += [f'member = "{member}"'] if member else []
+        write(self.tmp / agents.SOURCES, "\n".join(rows) + "\n")
+        return agents.load(self.tmp)["tool"]
+
+    def opener(self, served: dict):
+        self.opened = []
+
+        def opener(url):
+            self.opened.append(url)
+            name = url.rsplit("/", 1)[1]
+            if name not in served:
+                raise OSError("unreachable")
+            return served[name] if isinstance(served[name], Served) else Served(served[name])
+        return opener
+
+    def home(self, version: str = "1.2.3") -> Path:
+        return self.tmp / self.HOME / version / "linux-arm64"
+
+    def names(self, version: str = "1.2.3") -> list:
+        return sorted(path.name for path in self.home(version).iterdir())
+
+    def mounts(self, version: str, names=("tool",)) -> list:
+        return [{"type": "bind", "source": str(self.home(version) / name), "target": f"/usr/local/bin/{name}",
+                 "read_only": True} for name in names]
+
+    def arguments(self, arguments: list, served: dict) -> tuple:
+        return agents.harbor_arguments("tool", arguments, self.tmp, lambda: self.PLATFORM, self.opener(served))
+
+    def test_the_agents_of_this_repository_load(self):
+        sources = agents.load()
+        self.assertEqual(sorted(sources), ["claude-code", "codex"])
+        self.assertEqual(list(sources["codex"].platforms[self.PLATFORM]), ["codex", "codex-code-mode-host"])
+        for source in sources.values():
+            self.assertTrue(agents.VERSION_RE.fullmatch(source.version))
+
+    def test_the_latest_version_is_read_from_the_answer_or_its_address(self):
+        source = self.source()
+        self.assertEqual(agents.latest(source, self.opener({"latest": b"2.10.3\n"})), "2.10.3")
+        moved = Served(b"<html>9.9.9</html>", url="https://example.org/releases/tag/rust-v0.171.0")
+        self.assertEqual(agents.latest(source, self.opener({"latest": moved})), "0.171.0")
+        for served in ({"latest": b"no number"}, {}):
+            with self.assertRaises(agents.AgentError):
+                agents.latest(source, self.opener(served))
+
+    def test_a_download_is_cached_and_reused(self):
+        source = self.source()
+        self.assertFalse(agents.cached(source, "1.2.3", self.PLATFORM, self.tmp))
+        program = agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener({"tool": self.PROGRAM}))["tool"]
+        self.assertEqual(self.opened, ["https://example.org/1.2.3/tool"])
+        self.assertEqual(program, self.home() / "tool")
+        self.assertEqual(program.read_bytes(), self.PROGRAM)
+        self.assertEqual(program.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.names(), ["tool", "tool" + agents.STAMP])
+        self.assertEqual((self.home() / ("tool" + agents.STAMP)).read_text(encoding="utf-8").strip(),
+                         hashlib.sha256(self.PROGRAM).hexdigest())
+        self.assertTrue(agents.cached(source, "1.2.3", self.PLATFORM, self.tmp))
+        agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener({"tool": b"other"}))
+        self.assertEqual(self.opened, [])
+
+    def test_a_download_that_stops_early_is_refused(self):
+        source = self.source()
+        short = Served(self.PROGRAM, length=len(self.PROGRAM) + 1)
+        with self.assertRaises(agents.AgentError):
+            agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener({"tool": short}))
+        self.assertEqual(self.names(), [])
+        whole = Served(self.PROGRAM, length=len(self.PROGRAM))
+        agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener({"tool": whole}))
+        self.assertTrue(agents.cached(source, "1.2.3", self.PLATFORM, self.tmp))
+
+    def test_versions_are_kept_side_by_side(self):
+        source = self.source()
+        self.assertIsNone(agents.newest(source, self.PLATFORM, self.tmp))
+        for version in ("1.9.0", "1.10.0"):
+            agents.fetch(source, version, self.PLATFORM, self.tmp, self.opener({"tool": version.encode()}))
+        self.assertEqual((self.home("1.9.0") / "tool").read_bytes(), b"1.9.0")
+        self.assertEqual(agents.newest(source, self.PLATFORM, self.tmp), "1.10.0")
+        with self.assertRaises(agents.AgentError):
+            agents.fetch(source, "../1.9.0", self.PLATFORM, self.tmp, self.opener({}))
+
+    def test_a_program_is_taken_out_of_an_archive(self):
+        packed = archive("tool-1.2.3-arm64", self.PROGRAM)
+        source = self.source(member="tool-{version}-arm64")
+        program = agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener({"tool": packed}))["tool"]
+        self.assertEqual(program.read_bytes(), self.PROGRAM)
+        self.assertEqual(self.names(), ["tool", "tool" + agents.STAMP])
+        with self.assertRaises(agents.AgentError):
+            agents.fetch(source, "1.2.4", self.PLATFORM, self.tmp, self.opener({"tool": packed}))
+        self.assertEqual(self.names("1.2.4"), [])
+
+    def test_an_agent_of_several_files_downloads_only_the_missing_one(self):
+        served = {"tool": self.PROGRAM, "tool-helper": self.HELPER}
+        agents.fetch(self.source(), "1.2.3", self.PLATFORM, self.tmp, self.opener(served))
+        source = self.source(tuple(served))
+        self.assertFalse(agents.cached(source, "1.2.3", self.PLATFORM, self.tmp))
+        fetched = agents.fetch(source, "1.2.3", self.PLATFORM, self.tmp, self.opener(served))
+        self.assertEqual(self.opened, ["https://example.org/1.2.3/tool-helper"])
+        self.assertEqual(fetched["tool-helper"].read_bytes(), self.HELPER)
+        self.assertTrue(agents.cached(source, "1.2.3", self.PLATFORM, self.tmp))
+
+    def test_an_agent_without_its_command_is_refused(self):
+        with self.assertRaises(agents.AgentError):
+            self.source(("tool-helper",))
+
+    def test_run_mounts_the_default_version_read_only(self):
+        served = {"tool": self.PROGRAM, "tool-helper": self.HELPER}
+        self.source(("tool", "tool-helper"))
+        command, note = self.arguments(["-p", "tasks", "--env-file", "x"], served)
+        self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--ak", "version=1.2.3", "--mounts",
+                                   json.dumps(self.mounts("1.2.3", ("tool", "tool-helper"))),
+                                   "-p", "tasks", "--env-file", "x"])
+        self.assertIn("tool 1.2.3 (the default)", note)
+        self.assertEqual(sorted(self.opened), ["https://example.org/1.2.3/tool", "https://example.org/1.2.3/tool-helper"])
+
+    def test_run_takes_the_version_and_the_mounts_it_is_given(self):
+        self.source()
+        own = {"type": "bind", "source": "/data", "target": "/data"}
+        for asked in (["--ak", "version=1.5.0"], ["--agent-kwarg=version=1.5.0"]):
+            for given in (["--mounts", json.dumps([own])], ["--mounts-json=" + json.dumps([own])]):
+                command, note = self.arguments([*asked, *given, "-p", "tasks"], {"tool": self.PROGRAM})
+                self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--mounts",
+                                           json.dumps([own, *self.mounts("1.5.0")]), *asked, "-p", "tasks"])
+                self.assertIn("tool 1.5.0:", note)
+        self.assertEqual(self.opened, [])
+        with self.assertRaises(agents.AgentError):
+            self.arguments(["--mounts", "{}"], {"tool": self.PROGRAM})
+
+    def test_run_mounts_the_latest_version_when_asked(self):
+        self.source()
+        served = {"latest": b"2.0.0", "tool": self.PROGRAM}
+        for asked, passed in ((["--ak", "version=latest"], ["--ak", "version=2.0.0"]),
+                              (["--agent-kwarg=version=latest"], ["--agent-kwarg=version=2.0.0"])):
+            command, note = self.arguments([*asked, "-p", "tasks"], served)
+            self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--mounts",
+                                       json.dumps(self.mounts("2.0.0")), *passed, "-p", "tasks"])
+            self.assertIn("tool 2.0.0 (the latest)", note)
+
+    def test_run_uses_the_newest_cached_version_when_the_latest_is_out_of_reach(self):
+        source = self.source()
+        arguments = ["--ak", "version=latest", "-p", "tasks"]
+        command, note = self.arguments(arguments, {})
+        self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", *arguments])
+        self.assertIn("Harbor installs it", note)
+        agents.fetch(source, "1.4.0", self.PLATFORM, self.tmp, self.opener({"tool": self.PROGRAM}))
+        for served in ({}, {"latest": b"1.5.0"}):
+            command, note = self.arguments(arguments, served)
+            self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--mounts",
+                                       json.dumps(self.mounts("1.4.0")), "--ak", "version=1.4.0", "-p", "tasks"])
+            self.assertIn("tool 1.4.0 (the newest in", note)
+
+    def test_run_leaves_what_it_cannot_mount_to_harbor(self):
+        self.source()
+        for arguments in (["-e", "daytona"], ["--env=modal"], ["-p", "tasks"]):
+            command, note = self.arguments(arguments, {})
+            self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--ak", "version=1.2.3", *arguments])
+            self.assertIn("Harbor installs it", note)
+        command, note = self.arguments(["--ak", "version=7.7.7"], {})
+        self.assertEqual(command, ["run", "-a", "tool", "--ae", "QUIET=1", "--ak", "version=7.7.7"])
+        self.assertIn("Harbor installs it", note)
+        command, note = agents.harbor_arguments("oracle", ["-p", "tasks"], self.tmp)
+        self.assertEqual(command, ["run", "-a", "oracle", "-p", "tasks"])
+
+    def test_an_agent_without_a_default_version_is_refused(self):
+        self.source()
+        path = self.tmp / agents.SOURCES
+        for version in ('version = "latest"', ""):
+            write(path, path.read_text(encoding="utf-8").replace('version = "1.2.3"', version))
+            with self.assertRaises(agents.AgentError):
+                agents.load(self.tmp)
+            self.source()
 
 
 class Record(TaskCopy):

@@ -23,11 +23,64 @@ A task's environment is five layers. A lower layer is shared by more tasks.
 | Interface | What every task needs to be worked on and graded: a shell, Python, git, and the desktop a computer-use agent operates | The rest of `images/linux/Dockerfile` | Every Linux task |
 | Software | The programs the people used, each at a fixed version | One directory per program under `images/linux/packages/` | Every Linux task; a task names the ones it uses in `[metadata].packages` |
 | Task | The working directory as it stood | `environment/workspace/` | One task |
-| Run | The agent and its harness, the Harbor environment type, CPU and memory, network policy | `harbor run` options and `task.toml` | One run |
+| Run | The agent and its harness, the Harbor environment type, CPU and memory, network policy | `harbor run` options, `task.toml` and `images/agents.toml` | One run |
 
 The first three layers are the image. A task's `environment/Dockerfile` is
 generated: it names the image and copies the working directory. The run layer
 is never in an image.
+
+## The agent
+
+Harbor installs the agent inside the container at the start of every trial. It
+downloads the program each time, which takes minutes and fails when the network
+does. `images/agents.toml` says where the agents this repository runs are
+downloaded, and `run` mounts them from a local cache instead.
+
+```bash
+python3 -m frontierwork fetch                                         # download the default version of every agent into cache/
+python3 -m frontierwork fetch --version latest                        # download the latest version of every agent
+python3 -m frontierwork fetch <agent> --version <version>             # download one version of one agent
+python3 -m frontierwork run <agent> -p tasks -m <model> -o <jobs>     # harbor run with the agent mounted
+```
+
+Each agent has a default version in `images/agents.toml`: one that ran a task
+of this repository to the end. `run` uses it unless the run names another. It
+downloads the version's files into `cache/agents/<agent>/<version>/` when they
+are not there and mounts each one read-only in `target`; Harbor finds the agent
+installed, installs nothing and records the version in the trial's
+`result.json`. `run` prints the version it mounted. Versions are kept side by
+side, and `cache/` is ignored by git. The image and the task do not change: the
+agent stays in the run layer.
+
+The default moves by editing `version`, after the newer release has run a task
+to the end. A release can fail on the day it comes out for a reason outside
+this repository, such as a model provider that does not accept it yet.
+
+`run` passes every argument after the agent name to `harbor run`.
+
+| Given to `run` | What is mounted |
+|---|---|
+| Nothing about the version | The default version, downloaded when it is missing. `run` passes `--ak version=<default>` to Harbor. |
+| `--ak version=<three numbers>` | That version, downloaded when it is missing |
+| `--ak version=latest` | The version the agent's `latest` address names; `run` passes its number to Harbor. When the address or the download is out of reach, the newest version already in the cache. |
+| `--mounts` | The mounts given, and the agent's files after them |
+| An agent `images/agents.toml` does not name, an environment other than local Docker, or a version that is not cached and cannot be downloaded | Nothing: Harbor installs the agent, at the version above when one is known. A mount reaches a container on this machine only. |
+
+| Key in `images/agents.toml` | Holds |
+|---|---|
+| `version` | The default version, three numbers |
+| `command`, `target` | The name of the program Harbor starts, and the absolute directory the files are mounted in, which is on `PATH` |
+| `latest` | An https address that names the newest version, in its answer or in the address it redirects to; read for `version=latest` only |
+| `[<agent>.env]` | Variables set for the agent in every run |
+| `[<agent>.platforms."<platform>".<file>]` | One table per file, for linux/amd64 and linux/arm64, named as the file is named in `target`; the command is one of them. `url` is the https download with `{version}` where the version goes; `member` names the file inside the download when it is a tar archive |
+
+Each file is a program that runs on its own. An agent names every file it
+starts from its own directory: `codex` starts `codex-code-mode-host` to run
+commands and can do no work without it. A release that starts another file
+needs that file's table here. `repo-agents-described` checks the form. A
+download comes from the publisher's https address, as Harbor's own install
+does; `fetch` refuses one that stops early and writes the sha256 of what it
+kept beside each file.
 
 ## The name
 
@@ -59,6 +112,13 @@ The snapshot server speaks HTTPS only and the Ubuntu image holds no CA
 certificates. The first two apt calls therefore skip the TLS check to fetch
 `ca-certificates`; apt still verifies the archive signature on every index and
 package, and every later call checks TLS.
+
+A build on a network that reaches `snapshot.ubuntu.com` slowly can read the
+packages from a mirror instead: set `FW_APT_MIRROR` to the mirror's host, for
+example `FW_APT_MIRROR=mirrors.tuna.tsinghua.edu.cn python3 -m frontierwork image`.
+The build argument `APT_MIRROR` replaces the Ubuntu archive source only. The
+versions in the Dockerfile stay pinned, so a mirror that no longer holds one of
+them stops the build, and the image name does not change with the mirror.
 
 ## Adding a package
 
@@ -114,9 +174,9 @@ list most often together with 22.04, it is supported until May 2029 where
 new task. Programs that support Red Hat releases only (several EDA and
 simulation suites) need an image of their own; none exists yet.
 
-**XFCE on Xvfb.** This is the desktop Harbor's `computer-1` agent starts, on
-display `:1`. The image installs it and does not start it: the agent's harness
-does.
+**XFCE on Xvfb.** This is the desktop Harbor's `computer-1` agent uses, on
+display `:1`. The image installs it; each task's `entrypoint.sh` starts Xvfb and
+waits for it, and `computer-1` starts the XFCE session.
 
 **Chromium from `ppa:xtradeb/apps`.** `computer-1` opens `/usr/bin/chromium`
 at start. Ubuntu's own `chromium-browser` and `firefox` packages install a

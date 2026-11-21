@@ -55,7 +55,7 @@ def replay(task: spec.Task, run: Run, python: str = sys.executable) -> dict:
         env = {**os.environ, "FW_WORKSPACE": str(workspace), "FW_TESTS": str(tests),
                "FW_LOG_DIR": str(log), "FW_PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                "PYTHONDONTWRITEBYTECODE": "1"}
-        graded = subprocess.run([python, str(tests / "grade.py")], env=env, capture_output=True, text=True)
+        graded = subprocess.run([python, "-I", "-S", str(tests / "grade.py")], env=env, capture_output=True, text=True)
         if graded.returncode != 0:
             raise ReplayError(f"the grader itself failed (exit {graded.returncode}): {graded.stderr.strip()}")
         return json.loads((log / "constraints.json").read_text(encoding="utf-8"))
@@ -148,6 +148,61 @@ def admit(task_dir: Path, python: str = sys.executable) -> dict:
     return admit_results(task, lambda run: replay(task, run, python))
 
 
+READY_WAIT = 90
+READY_EXIT = 97
+
+
+def hooks_failure(tag: str) -> str:
+    wait = f"timeout {READY_WAIT} bash -c 'until {spec.READY_COMMAND}; do sleep 1; done' || exit {READY_EXIT}"
+    done = subprocess.run(["docker", "run", "--rm", "--network", "none", tag, "bash", "-c", wait],
+                          capture_output=True, text=True)
+    if done.returncode == 0:
+        return ""
+    stage = "ready.sh did not succeed" if done.returncode == READY_EXIT else "setup.sh failed"
+    return f"{stage} (exit {done.returncode}): {(done.stderr or done.stdout).strip()[-500:]}"
+
+
+GRADE_SCRIPT = (
+    "until [ -s /run/fw-baseline ]; do sleep 0.2; done; "
+    "mkdir -p /logs/verifier; "
+    "(/tests/test.sh) > /logs/verifier/test-stdout.txt 2>&1; "
+    "test -s /logs/verifier/reward.json || exit 98; "
+    "kill -0 1 || exit 99"
+)
+
+
+def grading_failure(tag: str, tests_dir: Path) -> str:
+    name = f"{tag}-grading"
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+    started = subprocess.run(
+        ["docker", "run", "-d", "--name", name, "--network", "none", tag, "sh", "-c", "sleep infinity"],
+        capture_output=True, text=True)
+    if started.returncode != 0:
+        return f"grading container did not start: {started.stderr.strip()[-500:]}"
+    try:
+        copied = subprocess.run(["docker", "cp", str(tests_dir), f"{name}:/tests"], capture_output=True, text=True)
+        if copied.returncode != 0:
+            return f"tests could not be copied into the grading container: {copied.stderr.strip()[-500:]}"
+        done = subprocess.run(["docker", "exec", name, "bash", "-c", GRADE_SCRIPT],
+                              capture_output=True, text=True, timeout=READY_WAIT)
+    except subprocess.TimeoutExpired:
+        return "grading did not finish within 90 seconds"
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+    if done.returncode == 0:
+        return ""
+    stage = {98: "test.sh wrote no reward", 99: "test.sh stopped the main process", 137: "test.sh stopped the main process"}.get(
+        done.returncode, "grading failed")
+    return f"{stage} (exit {done.returncode}): {(done.stderr or done.stdout).strip()[-500:]}"
+
+
+def with_hooks(report: dict, failure: str) -> dict:
+    if failure:
+        report["problems"].append(finding("admit-hooks-replay", report["task"], failure))
+        report["admitted"] = False
+    return report
+
+
 def admit_in_docker(task_dir: Path) -> dict:
     task_dir = Path(task_dir).resolve()
     task = spec.load_task(task_dir)
@@ -161,6 +216,8 @@ def admit_in_docker(task_dir: Path) -> dict:
                            capture_output=True, text=True)
     if build.returncode != 0:
         raise ReplayError(f"docker build failed: {build.stderr.strip()[-2000:]}")
+    hooked = any((task_dir / "environment" / name).is_file() for name in spec.ENVIRONMENT_HOOKS)
+    failure = (hooks_failure(tag) if hooked else "") or grading_failure(tag, task_dir / "tests")
     inside = f"/frontierwork-tasks/{task_dir.name}"
     done = subprocess.run(
         ["docker", "run", "--rm", "--network", "none",
@@ -174,7 +231,7 @@ def admit_in_docker(task_dir: Path) -> dict:
     except (ValueError, IndexError, KeyError):
         raise ReplayError(f"replay inside the image failed (exit {done.returncode}): "
                           f"{(done.stderr or done.stdout).strip()[-2000:]}")
-    return without_packages(report, missing)
+    return with_hooks(without_packages(report, missing), failure)
 
 
 def admit_from_harbor(task_dir: Path, job_dirs) -> dict:

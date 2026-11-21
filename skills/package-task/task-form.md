@@ -81,8 +81,9 @@ arrived: the existing project, its data, notes, configuration and tests.
 ## Environment
 
 A task's image is the image all Linux tasks share plus the task's working
-directory. `environment/Dockerfile` is generated and says exactly that;
-`environment/` holds nothing else besides `workspace/`.
+directory. `environment/Dockerfile`, `.dockerignore` and `entrypoint.sh` are
+generated; `environment/` holds `workspace/` and, optionally, the pair
+`setup.sh` and `ready.sh`, and nothing else.
 
 - `[metadata].packages` names the programs the person used, each by the id of
   a directory under `images/linux/packages/`. A program the image does not
@@ -93,10 +94,36 @@ directory. `environment/Dockerfile` is generated and says exactly that;
 - The agent works as root, as on a person's own machine. The grader runs the
   submitted project under an unprivileged account by itself.
 
-Harbor builds the task image for the agent and checks the constraints in the
-same container after the agent finishes. A tool the agent installed is therefore still
-present when the constraints are checked, but a check never relies on it: if
-the result needs a tool, the tool is in the image.
+A run is setup, ready, agent, verify, teardown, still one message and one
+grading. Harbor builds the task image and starts the container; the entrypoint
+starts the display and runs `setup.sh`; Harbor runs `ready.sh` as the
+healthcheck and starts the agent once it succeeds. The constraints are checked
+in the same container after the agent finishes. Before grading, `test.sh` kills
+every process the agent left running that was not there when the entrypoint
+finished, and starts the grader with `python3 -I -S`, which ignores
+`PYTHONPATH`, user site directories and `sitecustomize`. A tool the agent
+installed is still present when the constraints are checked, but a check never
+relies on it: if the result needs a tool, the tool is in the image.
+
+### Setup and ready
+
+Every task, whatever its interface, may prepare the machine before the agent
+starts.
+
+- `environment/setup.sh` runs as root when the container starts, before the
+  agent. It starts what the work needs running, sets permissions or seeds state
+  a program expects. It names no grading file and writes nothing the checks rely
+  on outside `/workspace` (`env-hooks-no-grading`).
+- `environment/ready.sh` exits 0 once the machine is usable. `task.toml` declares
+  it as `[environment.healthcheck]` with `command = "/opt/fw-env/ready.sh"`, and
+  declares no healthcheck without it (`config-healthcheck`).
+- The two come together (`env-hooks-pair`) and are executable
+  (`env-hooks-executable`). A task with neither is complete as it stands.
+- State that takes more than a few commands to build belongs in a package under
+  `images/linux/packages/`, not in `setup.sh`.
+- `admit --docker` replays both in the image with the network off; `setup.sh`
+  must finish and `ready.sh` must succeed within 90 seconds
+  (`admit-hooks-replay`).
 
 ### Desktop tasks
 
@@ -112,7 +139,9 @@ operate it, whatever the task's interface:
 | `import` | Screenshots |
 | `chromium` | The browser Harbor's desktop agent opens at start |
 
-The image does not start the desktop; the agent's harness does. A task with
+The entrypoint starts Xvfb on display `:1` and waits until it answers, so every
+agent, whatever harness it runs in, finds a ready display. It does not start the
+XFCE session; `computer-1` starts that itself. A task with
 `interface = "desktop"` names the graphical programs the person used in
 `[metadata].packages`.
 

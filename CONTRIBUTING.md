@@ -46,7 +46,9 @@ By hand, the same skill is the manual: start with
 task and `examples/runsheet-update/` a complete desktop task.
 
 A program the work needs and the image does not hold yet goes in as a package;
-`images/README.md` says how.
+`images/README.md` says how. A task whose machine must be prepared before the
+agent starts adds a `setup.sh` and `ready.sh` pair; `skills/package-task/task-form.md`
+says how.
 
 ## Check it
 
