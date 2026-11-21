@@ -56,6 +56,8 @@ def _check_config(task, r):
     hours = md.get("expert_hours")
     if not isinstance(hours, (int, float)) or isinstance(hours, bool) or hours <= 0:
         r.add("config-expert-hours", toml, f"expert_hours is {hours!r}")
+    elif md.get("difficulty") != spec.difficulty_for(hours):
+        r.add("config-difficulty", toml, f"difficulty is {md.get('difficulty')!r}; {hours} hours is {spec.difficulty_for(hours)!r}")
     if not str(md.get("toolchain", "")).strip():
         r.add("config-toolchain", toml)
     if md.get("release") not in spec.RELEASES:

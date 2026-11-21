@@ -43,6 +43,7 @@ TASK = {
     "config-origin": lambda t: edit(t / TOML, 'origin = "research"', 'origin = "hobby"'),
     "config-interface": lambda t: edit(t / TOML, 'interface = "shell"', 'interface = "voice"'),
     "config-expert-hours": lambda t: edit(t / TOML, "expert_hours = 3", "expert_hours = 0"),
+    "config-difficulty": lambda t: edit(t / TOML, 'difficulty = "hours"', 'difficulty = "days"'),
     "config-toolchain": lambda t: sub(t / TOML, r"(?m)^toolchain = .*$", 'toolchain = ""'),
     "config-release": lambda t: edit(t / TOML, 'release = "format-example"', 'release = "draft"'),
     "config-packages": lambda t: edit(t / TOML, "packages = []", 'packages = ["nosuch-1.0"]'),

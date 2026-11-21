@@ -1,6 +1,6 @@
 {
   "admitted": true,
-  "content_sha256": "825ec830313cdf52ad88a96bf8578e73e53572b713ad59ed699364fa402ce850",
+  "content_sha256": "4cd024933d5a9c95a50e0613f274339d3712e63328ab06fc6ebb89f2972741a3",
   "format": 2,
   "image": "localhost/frontierwork/linux:24.04-af0d1474c18b",
   "mode": "docker",
