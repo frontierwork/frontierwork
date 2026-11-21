@@ -54,22 +54,19 @@ def load(task_dir: Path) -> dict | None:
 def _recorded(task: spec.Task, data: dict):
     by_name = {row["run"]: row for row in data["runs"]}
 
-    def results_of(run):
+    def result_of(run):
         row = by_name.get(run.name)
-        if row is None or [s["stage"] for s in row["stages"]] != task.stages[: run.last + 1]:
-            raise replay.ReplayError("the record has no result for this run at every stage")
+        if row is None or row.get("reward") is None:
+            raise replay.ReplayError("the record has no result for this run")
         return {
-            s["stage"]: {
-                "reward": {"reward": s["reward"]},
-                "constraints": [
-                    {"id": c["id"], "passed": c["passed"], "measured": c["detail"], "error": c["detail"]}
-                    for c in s["constraints"]
-                ],
-            }
-            for s in row["stages"]
+            "reward": {"reward": row["reward"]},
+            "constraints": [
+                {"id": c["id"], "passed": c["passed"], "measured": c["detail"], "error": c["detail"]}
+                for c in row["constraints"]
+            ],
         }
 
-    return results_of
+    return result_of
 
 
 def _check_runs(report, task_dir: Path, path: Path, data: dict) -> None:

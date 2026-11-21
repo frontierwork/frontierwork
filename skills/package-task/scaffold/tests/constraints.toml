@@ -1,9 +1,6 @@
-stages = ["01-request", "02-event"]
-
 [[constraint]]
 id = "__what-was-asked__"
 group = "goal"
-since = "01-request"
 source = "request"
 evidence = "__QUOTE_OR_PATH_THAT_LETS_THE_AGENT_KNOW__"
 statement = "__ONE_SENTENCE_A_PRACTITIONER_WOULD_SIGN__"

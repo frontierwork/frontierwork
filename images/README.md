@@ -22,8 +22,8 @@ A task's environment is five layers. A lower layer is shared by more tasks.
 | Platform | The operating system and CPU architecture | `FROM ubuntu:24.04@sha256:...` in `images/linux/Dockerfile` | Every Linux task |
 | Interface | What every task needs to be worked on and graded: a shell, Python, git, and the desktop a computer-use agent operates | The rest of `images/linux/Dockerfile` | Every Linux task |
 | Software | The programs the people used, each at a fixed version | One directory per program under `images/linux/packages/` | Every Linux task; a task names the ones it uses in `[metadata].packages` |
-| Task | The working directory as it stood, and the files each event releases | `environment/workspace/` and `steps/<stage>/workdir/` | One task |
-| Run | The agent and its harness, the Harbor environment type, CPU and memory, network policy, the verifier's clean container | `harbor run` options and `task.toml` | One run |
+| Task | The working directory as it stood | `environment/workspace/` | One task |
+| Run | The agent and its harness, the Harbor environment type, CPU and memory, network policy | `harbor run` options and `task.toml` | One run |
 
 The first three layers are the image. A task's `environment/Dockerfile` is
 generated: it names the image and copies the working directory. The run layer
@@ -116,7 +116,7 @@ simulation suites) need an image of their own; none exists yet.
 
 **XFCE on Xvfb.** This is the desktop Harbor's `computer-1` agent starts, on
 display `:1`. The image installs it and does not start it: the agent's harness
-does, so the verifier's container has no desktop running.
+does.
 
 **Chromium from `ppa:xtradeb/apps`.** `computer-1` opens `/usr/bin/chromium`
 at start. Ubuntu's own `chromium-browser` and `firefox` packages install a

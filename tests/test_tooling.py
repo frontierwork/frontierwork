@@ -16,9 +16,8 @@ def run_named(task: spec.Task, name: str) -> replay.Run:
     return {run.name: run for run in replay.plan_runs(task)}[name]
 
 
-def rewards(report: dict, name: str) -> list:
-    stages = next(run["stages"] for run in report["runs"] if run["run"] == name)
-    return [row["reward"] for row in stages]
+def reward(report: dict, name: str) -> float:
+    return next(run["reward"] for run in report["runs"] if run["run"] == name)
 
 
 class Validate(TaskCopy):
@@ -44,10 +43,10 @@ class Replay(TaskCopy):
         report = replay.admit(self.task)
         self.assertEqual(report["problems"], [])
         self.assertTrue(report["admitted"])
-        self.assertEqual(rewards(report, "reference"), [1.0, 1.0])
-        self.assertEqual(rewards(report, "nop"), [0.0, 0.0])
-        self.assertEqual(rewards(report, "alt-notch"), [1.0, 1.0])
-        self.assertEqual(rewards(report, "hold-02-rig-b"), [1.0, 0.0])
+        self.assertEqual(reward(report, "reference"), 1.0)
+        self.assertEqual(reward(report, "nop"), 0.0)
+        self.assertEqual(reward(report, "alt-notch"), 1.0)
+        self.assertEqual(reward(report, "near-miss-80"), 0.0)
 
     def judged(self, name: str) -> list:
         task = spec.load_task(self.task)
@@ -60,20 +59,20 @@ class Replay(TaskCopy):
                "    _cli_unchanged(ctx)\n"
                "    return f\"read {ctx.workspace / 'README.md'} into {ctx.scratch('out')}\"\n")
         task = spec.load_task(self.task)
-        rows = replay.replay(task, run_named(task, "reference"))["01-request"]["constraints"]
+        rows = replay.replay(task, run_named(task, "reference"))["constraints"]
         self.assertIn("read workspace/README.md into out-3", [row["measured"] for row in rows])
 
     def test_a_weaker_threshold_lets_the_near_miss_through(self):
         edit(self.task / "tests/constraints.toml", "freqs = [50.0], min_db = 20.0", "freqs = [50.0], min_db = 10.0")
         problems = self.judged("near-miss-80")
         self.assertEqual(rule_ids(problems), {"admit-control-verdict"})
-        self.assertEqual(problems[0]["where"], "near-miss-80/01-request")
+        self.assertEqual(problems[0]["where"], "near-miss-80")
 
     def test_a_broken_reference_is_refused(self):
-        (self.task / "steps/02-rig-b/solution/files/vibclean/pipeline.py").unlink()
+        (self.task / "solution/files/vibclean/pipeline.py").unlink()
         problems = self.judged("reference")
         self.assertEqual(rule_ids(problems), {"admit-reference-fails"})
-        self.assertEqual(problems[0]["where"], "reference/02-rig-b")
+        self.assertEqual(problems[0]["where"], "reference")
 
 
 class Harbor(TaskCopy):
@@ -88,8 +87,7 @@ class Harbor(TaskCopy):
             result = {"task_name": NAME if own else f"{NAME}-as-{run.name}",
                       "agent_info": {"name": "nop" if run.name == "nop" else "oracle"}}
             write(trial / "result.json", json.dumps(result))
-            for stage, graded in ideal(task, run).items():
-                write(trial / "steps" / stage / "verifier/constraints.json", json.dumps(graded))
+            write(trial / "verifier/constraints.json", json.dumps(ideal(task, run)))
         return job
 
     def test_harbor_jobs_are_judged_like_a_replay(self):
@@ -124,17 +122,14 @@ class Commands(TaskCopy):
         self.assertIn("up to date", cli("sync", self.task).stdout)
 
     def test_new_creates_a_synced_task(self):
-        done = cli("new", "demo-task", "--stages", "01-request", "02-data", "03-review", "--dir", self.tmp)
+        done = cli("new", "demo-task", "--dir", self.tmp)
         self.assertEqual(done.returncode, 0, done.stderr)
         task = self.tmp / "demo-task"
         for rel in ("task.toml", "README.md", "environment/Dockerfile", "environment/workspace",
                     "tests/grade.py", "tests/constraints.toml", "tests/checks.py", "controls",
-                    "steps/03-review/instruction.md", "steps/03-review/tests/test.sh",
-                    "steps/03-review/solution/solve.sh"):
+                    "instruction.md", "tests/test.sh", "solution/solve.sh"):
             self.assertTrue((task / rel).exists(), rel)
         self.assertIn('name = "frontierwork/demo-task"', (task / "task.toml").read_text(encoding="utf-8"))
-        self.assertIn('--stage "03-review"', (task / "steps/03-review/tests/test.sh").read_text(encoding="utf-8"))
-        self.assertEqual(spec.load_task(task).stages, ["01-request", "02-data", "03-review"])
         found = validate.validate(task).ids()
         self.assertIn("layout-placeholders", found)
         self.assertNotIn("layout-generated", found)
@@ -142,13 +137,12 @@ class Commands(TaskCopy):
 
     def test_new_refuses_bad_names(self):
         self.assertEqual(cli("new", "Demo_Task", "--dir", self.tmp).returncode, 2)
-        self.assertEqual(cli("new", "late-task", "--stages", "02-late", "--dir", self.tmp).returncode, 2)
         self.assertEqual(cli("new", "vibclean-hum", "--dir", self.task.parent).returncode, 2)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["copy"])
 
     def test_export_lists_and_writes_runs(self):
         names = cli("export", self.task, "--list").stdout.split()
-        self.assertEqual(names[:3], ["nop", "reference", "hold-02-rig-b"])
+        self.assertEqual(names[:2], ["nop", "reference"])
         out = self.tmp / "out"
         done = cli("export", self.task, "--run", "all", "-o", out)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -159,15 +153,9 @@ class Commands(TaskCopy):
         self.assertIn(f'name = "{NAME}-as-near-miss-80"', (near / "task.toml").read_text(encoding="utf-8"))
         self.assertFalse((near / "controls").exists())
         self.assertFalse((near / spec.RECORD).exists())
-        self.assertTrue((near / "steps/01-request/solution/files/vibclean/hum.py").is_file())
-        self.assertFalse((near / "steps/02-rig-b/solution/files").exists())
-        self.assertEqual((near / "steps/01-request/solution/files/vibclean/hum.py").read_bytes(),
-                         (self.task / "controls/near-miss-80/01-request/files/vibclean/hum.py").read_bytes())
-
-        hold = out / "vibclean-hum-as-hold-02-rig-b"
-        self.assertTrue((hold / "steps/01-request/solution/files").is_dir())
-        self.assertFalse((hold / "steps/02-rig-b/solution/files").exists())
-        self.assertTrue((hold / "steps/02-rig-b/solution/solve.sh").is_file())
+        self.assertTrue((near / "solution/solve.sh").is_file())
+        self.assertEqual((near / "solution/files/vibclean/hum.py").read_bytes(),
+                         (self.task / "controls/near-miss-80/files/vibclean/hum.py").read_bytes())
 
     def test_export_refuses_an_unknown_run(self):
         done = cli("export", self.task, "--run", "no-such-run", "-o", self.tmp / "out")
@@ -222,7 +210,7 @@ class Record(TaskCopy):
         write(self.task / "tests/.DS_Store")
         write(self.task / "tests/__pycache__/checks.cpython-312.pyc")
         self.assertEqual(record.content_hash(self.task), before)
-        append(self.task / "steps/01-request/instruction.md", "\nmore\n")
+        append(self.task / "instruction.md", "\nmore\n")
         self.assertNotEqual(record.content_hash(self.task), before)
 
     def test_writing_twice_gives_the_same_bytes(self):

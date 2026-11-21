@@ -32,7 +32,7 @@ DOCUMENTS = (
     "skills/package-task/admission.md",
     "skills/package-task/harbor.md",
     "skills/package-task/scaffold/README.md",
-    "skills/package-task/scaffold/steps/STAGE/instruction.md",
+    "skills/package-task/scaffold/instruction.md",
     "skills/review-task/SKILL.md",
 )
 STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "skills/package-task/scaffold/tests/grade.py")

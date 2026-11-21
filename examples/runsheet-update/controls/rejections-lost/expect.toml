@@ -1,6 +1,0 @@
-kind = "regression"
-base = "reference"
-note = "Adds the rig B runs to a copy of the sheet from before the rejection; runs 14 and 15 are accepted again."
-
-[stage."02-rig-b-booking"]
-fails = ["loose-cable-runs-out"]

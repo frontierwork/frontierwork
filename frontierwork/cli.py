@@ -12,42 +12,25 @@ from . import image, record, replay, rules, spec
 from . import sync as sync_mod
 from . import validate as validate_mod
 
-DEFAULT_STAGES = ["01-request", "02-event"]
-
 
 def cmd_new(args) -> int:
     task_id = args.task_id
-    stages = args.stages or DEFAULT_STAGES
     if not spec.ID_RE.match(task_id):
         print("task id must be lowercase words joined by hyphens", file=sys.stderr)
-        return 2
-    bad = [s for s in stages if not spec.STAGE_RE.match(s)]
-    if bad or len(stages) < 2 or stages != sorted(set(stages)) or not stages[0].startswith("01-"):
-        print("stages must be at least two names like 01-request 02-short-name, in order",
-              file=sys.stderr)
         return 2
     dest = Path(args.dir) / task_id
     if dest.exists():
         print(f"{dest} already exists", file=sys.stderr)
         return 2
     scaffold = spec.SCAFFOLD
-    shutil.copytree(scaffold, dest, ignore=shutil.ignore_patterns("steps", "controls", *spec.IGNORED_NAMES))
-    for stage in stages:
-        shutil.copytree(scaffold / "steps" / "STAGE", dest / "steps" / stage)
+    shutil.copytree(scaffold, dest, ignore=shutil.ignore_patterns("controls", *spec.IGNORED_NAMES))
     (dest / "environment" / "workspace").mkdir(parents=True, exist_ok=True)
     (dest / "controls").mkdir()
     readme = dest / "README.md"
     readme.write_text(readme.read_text(encoding="utf-8").replace("__TASK_ID__", task_id),
                       encoding="utf-8")
     toml = dest / "task.toml"
-    text = toml.read_text(encoding="utf-8").replace("__TASK_ID__", task_id)
-    text += "\n" + "\n".join(f'[[steps]]\nname = "{s}"\n' for s in stages)
-    toml.write_text(text, encoding="utf-8")
-    constraints = dest / "tests" / "constraints.toml"
-    constraints.write_text(
-        constraints.read_text(encoding="utf-8").replace("stages = " + json.dumps(DEFAULT_STAGES),
-                                                        "stages = " + json.dumps(stages)),
-        encoding="utf-8")
+    toml.write_text(toml.read_text(encoding="utf-8").replace("__TASK_ID__", task_id), encoding="utf-8")
     sync_mod.sync(dest)
     print(f"created {dest}; fill it in following skills/package-task/SKILL.md")
     return 0
@@ -160,8 +143,6 @@ def cmd_check(args) -> int:
 
 def _new_arguments(p) -> None:
     p.add_argument("task_id")
-    p.add_argument("--stages", nargs="+", metavar="NN-name",
-                   help=f"stage names in order (default: {' '.join(DEFAULT_STAGES)})")
     p.add_argument("--dir", default="tasks", help="parent directory (default: tasks)")
 
 
@@ -205,7 +186,7 @@ COMMANDS = {
     "new": (cmd_new, _new_arguments, "create a task directory from the scaffold"),
     "sync": (cmd_sync, _sync_arguments, "rewrite the generated files of tasks"),
     "validate": (cmd_validate, _task_arguments, "static rules of a task; executes nothing from it"),
-    "admit": (cmd_admit, _admit_arguments, "replay nop, reference, hold and control runs and judge them"),
+    "admit": (cmd_admit, _admit_arguments, "replay nop, reference and control runs and judge them"),
     "export": (cmd_export, _export_arguments, "write an admission run as a Harbor task for the oracle agent"),
     "image": (cmd_image, _image_arguments, "build the image every Linux task starts from"),
     "rules": (cmd_rules, _no_arguments, "print every rule with its id"),

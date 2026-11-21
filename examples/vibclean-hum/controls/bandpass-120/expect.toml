@@ -1,6 +1,4 @@
 kind = "degenerate"
 base = "reference"
 note = "Keeps only the 120 Hz bearing line. The hum is gone and the estimator's line is intact, but so is nothing else."
-
-[stage."01-request"]
 fails = ["other-lines-kept"]

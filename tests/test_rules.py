@@ -5,17 +5,16 @@ import shutil
 import unittest
 from pathlib import Path
 
-from support import (Scratch, append, cli, edit, ideal, rule_ids, stage_result, sub, write)
+from support import Scratch, append, cli, edit, graded, ideal, rule_ids, sub, write
 
 from frontierwork import image, record, replay, rules, selfcheck, spec, sync, validate
 
 TOML = "task.toml"
 CONSTRAINTS = "tests/constraints.toml"
 CHECKS = "tests/checks.py"
+MESSAGE = "instruction.md"
 NEAR = "controls/near-miss-80/expect.toml"
 ALT = "controls/alt-notch/expect.toml"
-FIRST = "steps/01-request"
-SECOND = "steps/02-rig-b"
 
 
 def renamed(task: Path) -> Path:
@@ -36,13 +35,10 @@ TASK = {
     "config-name": lambda t: edit(t / TOML, '"frontierwork/vibclean-hum"', '"frontierwork/other"'),
     "config-directory-name": renamed,
     "config-description": lambda t: sub(t / TOML, r"(?m)^description = .*$", 'description = ""'),
-    "config-artifacts": lambda t: edit(t / TOML, 'artifacts = ["/workspace"]', "artifacts = []"),
-    "config-reward-strategy": lambda t: edit(t / TOML, '"final"', '"mean"'),
-    "config-verifier-separate": lambda t: edit(t / TOML, '"separate"', '"shared"'),
-    "config-two-stages": lambda t: edit(t / TOML, '\n[[steps]]\nname = "02-rig-b"\n', ""),
-    "config-stage-names": lambda t: edit(t / TOML, 'name = "02-rig-b"', 'name = "2-rig"'),
-    "config-no-min-reward": lambda t: edit(t / TOML, 'name = "01-request"',
-                                           'name = "01-request"\nmin_reward = 1.0'),
+    "config-no-artifacts": lambda t: edit(t / TOML, 'schema_version = "1.4"',
+                                          'schema_version = "1.4"\nartifacts = ["/workspace"]'),
+    "config-single-step": lambda t: append(t / TOML, '\n[[steps]]\nname = "extra"\n'),
+    "config-verifier-shared": lambda t: edit(t / TOML, 'environment_mode = "shared"', 'environment_mode = "separate"'),
     "config-field": lambda t: edit(t / TOML, 'field = "vibration signal processing"', 'field = ""'),
     "config-origin": lambda t: edit(t / TOML, 'origin = "research"', 'origin = "hobby"'),
     "config-interface": lambda t: edit(t / TOML, 'interface = "shell"', 'interface = "voice"'),
@@ -53,42 +49,32 @@ TASK = {
     "env-workspace": lambda t: shutil.rmtree(t / "environment/workspace"),
     "env-no-tests-image": lambda t: write(t / "tests/Dockerfile"),
     "env-entries": lambda t: write(t / "environment/notes.txt"),
-    "step-directory": lambda t: (t / "steps/03-extra").mkdir(),
-    "step-message": lambda t: write(t / FIRST / "instruction.md", ""),
-    "step-message-grading": lambda t: append(t / FIRST / "instruction.md", "\nRun /tests/grade.py to check.\n"),
-    "step-message-procedure": lambda t: append(t / FIRST / "instruction.md", "\n1. a\n2. b\n3. c\n"),
-    "step-tests-only-test-sh": lambda t: write(t / FIRST / "tests/extra.py"),
-    "step-reference": lambda t: shutil.rmtree(t / SECOND / "solution/files"),
-    "step-no-setup": lambda t: write(t / SECOND / "workdir/setup.sh"),
-    "step-first-releases-nothing": lambda t: write(t / FIRST / "workdir/new.txt"),
-    "step-released-new-paths": lambda t: write(t / SECOND / "workdir/configs/rig_a.toml"),
+    "request-message": lambda t: write(t / MESSAGE, ""),
+    "request-message-grading": lambda t: append(t / MESSAGE, "\nRun /tests/grade.py to check.\n"),
+    "request-message-procedure": lambda t: append(t / MESSAGE, "\n1. a\n2. b\n3. c\n"),
+    "request-reference": lambda t: shutil.rmtree(t / "solution/files"),
     "constraint-file": lambda t: (t / CHECKS).unlink(),
     "constraint-checks-parse": lambda t: append(t / CHECKS, "\ndef (:\n"),
     "constraint-checks-workspace": lambda t: append(t / CHECKS, '\nROOT = "/workspace"\n'),
-    "constraint-stages": lambda t: edit(t / CONSTRAINTS, 'stages = ["01-request", "02-rig-b"]',
-                                        'stages = ["01-request"]'),
+    "constraint-goal": lambda t: edit(t / CONSTRAINTS, 'group = "goal"', 'group = "valid"', -1),
     "constraint-id": lambda t: edit(t / CONSTRAINTS, 'id = "hum-removed"', 'id = "Hum_Removed"'),
     "constraint-group": lambda t: edit(t / CONSTRAINTS, 'group = "goal"', 'group = "aim"'),
     "constraint-source": lambda t: edit(t / CONSTRAINTS, 'source = "request"', 'source = "guess"'),
-    "constraint-span": lambda t: edit(t / CONSTRAINTS, 'since = "01-request"', 'since = "00-none"'),
     "constraint-text": lambda t: sub(t / CONSTRAINTS, r"(?m)^statement = .*$", 'statement = ""'),
     "constraint-check-function": lambda t: edit(t / CONSTRAINTS, 'check = "detrend_kept"',
                                                 'check = "missing_fn"'),
     "constraint-args": lambda t: edit(t / CONSTRAINTS, 'args = { rig = "rig_a", max_g = 0.02 }',
                                       'args = "rig_a"'),
     "constraint-goal-source": lambda t: edit(t / CONSTRAINTS, 'source = "request"', 'source = "field"'),
-    "constraint-stage-goal": lambda t: edit(t / CONSTRAINTS, 'id = "rig-b-hum-removed"\ngroup = "goal"',
-                                            'id = "rig-b-hum-removed"\ngroup = "valid"'),
-    "constraint-stage-preserve": lambda t: edit(t / CONSTRAINTS, 'group = "preserve"', 'group = "valid"', -1),
+    "constraint-preserve": lambda t: edit(t / CONSTRAINTS, 'group = "preserve"', 'group = "valid"', -1),
     "constraint-valid": lambda t: edit(t / CONSTRAINTS, 'group = "valid"', 'group = "preserve"', -1),
-    "control-name": lambda t: move(t / "controls/alt-notch", t / "controls/hold-notch"),
+    "control-name": lambda t: move(t / "controls/alt-notch", t / "controls/nop"),
     "control-expect-file": lambda t: (t / NEAR).unlink(),
     "control-kind": lambda t: edit(t / NEAR, 'kind = "near-miss"', 'kind = "guess"'),
     "control-base": lambda t: edit(t / NEAR, 'base = "reference"', 'base = "main"'),
     "control-note": lambda t: sub(t / NEAR, r"(?m)^note = .*$", 'note = ""'),
-    "control-submission": lambda t: shutil.rmtree(t / "controls/near-miss-80/01-request/files"),
-    "control-expect-stage": lambda t: edit(t / NEAR, '[stage."01-request"]', '[stage."09-none"]'),
-    "control-expect-active": lambda t: edit(t / NEAR, '"hum-removed"', '"no-such-id"'),
+    "control-submission": lambda t: shutil.rmtree(t / "controls/near-miss-80/files"),
+    "control-expect-fails": lambda t: edit(t / NEAR, 'fails = ["hum-removed"]', 'fails = ["no-such-id"]'),
     "control-alternative-complete": lambda t: edit(t / ALT, 'base = "none"', 'base = "reference"'),
     "control-wrong-fails": lambda t: edit(t / NEAR, 'fails = ["hum-removed"]', "fails = []"),
     "control-alternative": lambda t: shutil.rmtree(t / "controls/alt-notch"),
@@ -142,25 +128,26 @@ REPO = {
 }
 
 
-def fail(results: dict, stage: str, failing: list, task: spec.Task) -> None:
-    results[stage] = stage_result(task, stage, failing)
+def fail(results: dict, failing: list, task: spec.Task) -> None:
+    results.clear()
+    results.update(graded(task, failing))
 
 
-def crash(results: dict, stage: str) -> None:
-    row = results[stage]["constraints"][0]
+def crash(results: dict) -> None:
+    row = results["constraints"][0]
     row.update(passed=False, crashed=True, error="boom")
 
 
 ADMIT = {
-    "admit-check-crashed": ("reference", lambda task, results: crash(results, "01-request")),
-    "admit-idle-passes": ("nop", lambda task, results: fail(results, "02-rig-b", [], task)),
-    "admit-goal-holds-early": ("nop", lambda task, results: fail(results, "01-request", ["detrend-kept"], task)),
-    "admit-preserve-fails-early": (
-        "nop", lambda task, results: fail(results, "01-request", ["hum-removed", "detrend-kept"], task)),
-    "admit-reference-fails": ("reference", lambda task, results: fail(results, "02-rig-b", ["hum-removed"], task)),
-    "admit-control-verdict": ("near-miss-80", lambda task, results: fail(results, "01-request", [], task)),
+    "admit-check-crashed": ("reference", lambda task, results: crash(results)),
+    "admit-idle-passes": ("nop", lambda task, results: fail(results, [], task)),
+    "admit-goal-holds-idle": ("nop", lambda task, results: fail(results, ["detrend-kept"], task)),
+    "admit-preserve-fails-idle": (
+        "nop", lambda task, results: fail(results, ["hum-removed", "detrend-kept"], task)),
+    "admit-reference-fails": ("reference", lambda task, results: fail(results, ["hum-removed"], task)),
+    "admit-control-verdict": ("near-miss-80", lambda task, results: fail(results, [], task)),
     "admit-constraint-never-fails": (
-        "no-detrend", lambda task, results: fail(results, "01-request", ["existing-tests-pass"], task)),
+        "no-detrend", lambda task, results: fail(results, ["existing-tests-pass"], task)),
 }
 
 
@@ -337,7 +324,7 @@ class RecordRules(Scratch):
         self.assertEqual(self.found(), {"record-admitted"})
         runs = json.loads(json.dumps(self.result["runs"]))
         reference = next(row for row in runs if row["run"] == "reference")
-        reference["stages"][0]["constraints"][0]["passed"] = False
+        reference["constraints"][0]["passed"] = False
         self.save(runs=runs)
         self.assertEqual(self.found(), {"record-admitted"})
 

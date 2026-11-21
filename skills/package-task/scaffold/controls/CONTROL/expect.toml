@@ -1,6 +1,4 @@
 kind = "near-miss"
 base = "reference"
 note = "__ONE_SENTENCE_WHAT_THIS_RESULT_IS__"
-
-[stage."01-request"]
 fails = ["__constraint-id__"]
