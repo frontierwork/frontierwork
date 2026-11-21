@@ -1,6 +1,4 @@
 #!/bin/bash
-# FrontierWork submission for one stage: delete the paths listed in remove.txt,
-# then lay files/ over the working directory. Identical in every step.
 set -euo pipefail
 here="${FW_SUBMISSION:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 workspace="${FW_WORKSPACE:-/workspace}"

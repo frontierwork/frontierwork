@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import ast
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from . import packages, rules, spec, sync, text
+
+ENTRIES = (
+    ".git", ".github", ".gitignore", ".claude", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
+    "README.md", "README_zh.md", "examples", "frontierwork", "images", "pyproject.toml",
+    "skills", "tasks", "tests",
+)
+LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks")
+LOCAL_SUFFIX = ".egg-info"
+SKIPPED = (".git", ".claude", *spec.IGNORED_NAMES, *LOCAL)
+DOCUMENTS = (
+    "README.md",
+    "README_zh.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    "images/README.md",
+    "tasks/README.md",
+    "skills/package-task/SKILL.md",
+    "skills/package-task/task-form.md",
+    "skills/package-task/constraints.md",
+    "skills/package-task/admission.md",
+    "skills/package-task/harbor.md",
+    "skills/package-task/scaffold/README.md",
+    "skills/package-task/scaffold/steps/STAGE/instruction.md",
+    "skills/review-task/SKILL.md",
+)
+STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "skills/package-task/scaffold/tests/grade.py")
+POINTER = "@AGENTS.md"
+WORKFLOWS = ".github/workflows"
+
+FENCE_RE = re.compile(r"^(```|~~~).*?^\1[ \t]*$", re.M | re.S)
+INLINE_RE = re.compile(r"`([^`\n]+)`")
+PATH_RE = re.compile(r"^[A-Za-z0-9_.\-/]+$")
+COMMAND_RE = re.compile(r"-m frontierwork ([a-z][a-z-]*)")
+RULE_RE = re.compile(r"^(%s)-[a-z0-9-]+$" % "|".join(sorted({i.split("-")[0] for i in rules.RULES})))
+SECRET_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}"
+    r"|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b|/Users/[A-Za-z0-9._-]+/"
+)
+
+
+def _local(name: str) -> bool:
+    return name in SKIPPED or name.endswith(LOCAL_SUFFIX)
+
+
+def _files(root: Path):
+    for path in sorted(root.iterdir()):
+        if _local(path.name):
+            continue
+        if path.is_dir() and not path.is_symlink():
+            yield from _files(path)
+        elif path.is_file():
+            yield path
+
+
+def _material(rel: Path) -> bool:
+    parts = rel.parts
+    in_task = parts[0] in spec.TASK_ROOTS and len(parts) > 2
+    in_package_files = parts[:3] == ("images", "linux", "packages") and len(parts) > 5 and parts[4] == "files"
+    return in_task or in_package_files
+
+
+def _own(root: Path):
+    for path in _files(root):
+        rel = path.relative_to(root)
+        if not _material(rel):
+            yield path, rel
+
+
+def check_comments(report, root: Path) -> None:
+    for path, _ in _own(root):
+        found = text.comments(path)
+        if found:
+            report.add("repo-no-comments", path, "line " + ", ".join(map(str, found)))
+
+
+def _imports(source: str) -> set:
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.add(node.module.split(".")[0])
+    return found
+
+
+def check_stdlib(report, root: Path) -> None:
+    allowed = set(sys.stdlib_module_names) | {spec.ORG}
+    for pattern in STDLIB_ONLY:
+        for path in sorted(root.glob(pattern)):
+            siblings = {p.stem for p in path.parent.glob("*.py")}
+            try:
+                outside = sorted(_imports(text.read(path)) - allowed - siblings)
+            except SyntaxError as exc:
+                report.add("repo-stdlib-only", path, f"{exc.msg}, line {exc.lineno}")
+                continue
+            if outside:
+                report.add("repo-stdlib-only", path, ", ".join(outside))
+
+
+def check_documents(report, root: Path) -> None:
+    for path, rel in _own(root):
+        if path.suffix == ".md" and rel.as_posix() not in DOCUMENTS:
+            report.add("repo-documents", path)
+
+
+def check_entries(report, root: Path) -> None:
+    for path in sorted(root.iterdir()):
+        if path.name not in ENTRIES and not _local(path.name):
+            report.add("repo-entries", path)
+
+
+def check_pointer(report, root: Path) -> None:
+    path = root / "CLAUDE.md"
+    if not path.is_file() or text.read(path).strip() != POINTER:
+        report.add("repo-agent-pointer", path)
+
+
+def _path_roots(root: Path) -> list:
+    scaffold = root / spec.SCAFFOLD.relative_to(spec.REPO_ROOT)
+    return [root, scaffold] + spec.all_tasks(root)
+
+
+def _names_path(token: str, firsts: set) -> bool:
+    if not PATH_RE.match(token) or "/" not in token.strip("/") or token.startswith("/"):
+        return False
+    parts = token.strip("/").split("/")
+    return parts[0] in firsts and (token.endswith("/") or "." in parts[-1])
+
+
+def check_references(report, root: Path, commands) -> None:
+    roots = _path_roots(root)
+    firsts = set(ENTRIES)
+    if roots[1].is_dir():
+        firsts.update(p.name for p in roots[1].iterdir())
+    skills = {p.name for p in (root / "skills").iterdir()} if (root / "skills").is_dir() else set()
+    for name in DOCUMENTS:
+        path = root / name
+        if not path.is_file():
+            continue
+        source = text.read(path)
+        for sub in sorted(set(COMMAND_RE.findall(source))):
+            if sub not in commands:
+                report.add("repo-doc-commands", path, sub)
+        for token in sorted(set(INLINE_RE.findall(FENCE_RE.sub("", source)))):
+            if RULE_RE.match(token) and token not in rules.RULES and token not in skills:
+                report.add("repo-doc-rules", path, token)
+            if _names_path(token, firsts) and not any((base / token).exists() for base in roots):
+                report.add("repo-doc-paths", path, token)
+
+
+def check_packages(report, root: Path) -> None:
+    used = set()
+    for task_dir in spec.all_tasks(root):
+        try:
+            named = spec.read_toml(task_dir / "task.toml").get("metadata", {}).get("packages", [])
+        except spec.TaskError:
+            continue
+        if isinstance(named, list):
+            used.update(str(name) for name in named)
+    for path in packages.directories(root / spec.IMAGE_DIR.relative_to(spec.REPO_ROOT)):
+        if path.is_dir() and path.name not in used:
+            report.add("repo-packages-used", path)
+
+
+def check_ci(report, root: Path) -> None:
+    wanted = root / sync.WORKFLOW
+    for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
+        if path != wanted:
+            report.add("repo-ci-check", path, "no other workflow may exist")
+    if not wanted.is_file() or text.read(wanted) != sync.WORKFLOW_TEXT:
+        report.add("repo-ci-check", wanted, "differs from what `sync` writes")
+
+
+def check_secrets(report, root: Path) -> None:
+    for path in _files(root):
+        source = path.read_bytes().decode("utf-8", "ignore")
+        lines = sorted({source.count("\n", 0, m.start()) + 1 for m in SECRET_RE.finditer(source)})
+        if lines:
+            report.add("repo-no-secrets", path, "line " + ", ".join(map(str, lines)))
+
+
+def check_tests(report, root: Path) -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        cwd=root, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if done.returncode != 0:
+        report.add("repo-tests", root / "tests", (done.stderr or done.stdout).strip()[-1500:])
+
+
+def check(report, root: Path, commands) -> None:
+    for run in (check_comments, check_stdlib, check_documents, check_entries, check_pointer, check_packages,
+                check_ci, check_secrets):
+        run(report, root)
+    check_references(report, root, commands)

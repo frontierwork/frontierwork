@@ -1,0 +1,6 @@
+kind = "regression"
+base = "reference"
+note = "Writes the status of runs 14 and 15 as Rejected, which the summary script refuses."
+
+[stage."01-request"]
+fails = ["sheet-reads"]

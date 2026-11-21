@@ -1,0 +1,6 @@
+kind = "near-miss"
+base = "reference"
+note = "Adds the rig B runs by copying the row above, at 1000 Hz."
+
+[stage."02-rig-b-booking"]
+fails = ["rig-b-runs-planned"]

@@ -1,0 +1,3 @@
+description = "Mousepad 0.6.1, the Xfce text editor"
+platforms = ["linux/amd64", "linux/arm64"]
+provides = ["mousepad"]

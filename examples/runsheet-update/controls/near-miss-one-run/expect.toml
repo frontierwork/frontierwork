@@ -1,0 +1,6 @@
+kind = "near-miss"
+base = "reference"
+note = "Rejects run 14 and leaves run 15 accepted; rig A comes out at 13."
+
+[stage."01-request"]
+fails = ["loose-cable-runs-out"]

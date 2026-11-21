@@ -34,5 +34,5 @@ __THE_ROUTE_THE_REFERENCE_TAKES, in two sentences__
 
 ## Environment
 
-__WHICH_BASE (linux-shell or linux-desktop), the programs installed on top
-and their versions, network needs, and the time one reference replay takes__
+__WHICH_PACKAGES of `images/linux/packages/` the work needs and why, network
+needs, and the time one reference replay takes__

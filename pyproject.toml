@@ -1,7 +1,7 @@
 [project]
 name = "frontierwork"
 version = "0.1.0"
-description = "Tooling for the FrontierWork benchmark: create, validate, admit and export tasks."
+description = "Tooling for the FrontierWork benchmark: create, sync, validate, admit, export and check tasks."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -9,9 +9,6 @@ dependencies = []
 [project.scripts]
 frontierwork = "frontierwork.cli:main"
 
-# The tooling reads the scaffold under skills/package-task/, so it runs from a
-# checkout: `python3 -m frontierwork ...` at the repository root, or
-# `pip install -e .`.
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

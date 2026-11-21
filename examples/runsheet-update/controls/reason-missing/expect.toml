@@ -1,0 +1,6 @@
+kind = "near-miss"
+base = "reference"
+note = "Rejects runs 14 and 15 and leaves their notes empty."
+
+[stage."01-request"]
+fails = ["discarded-runs-recorded"]

@@ -12,7 +12,7 @@ was checked against Harbor 0.26.0.
 | Message | `steps/<name>/instruction.md` |
 | Files arriving with an event | `steps/<name>/workdir/`, uploaded into the agent's working directory before the step |
 | Working directory | `/workspace`, declared in `artifacts` |
-| Environment | `environment/Dockerfile`, which starts from a FrontierWork base image |
+| Environment | `environment/Dockerfile`, generated: the image all Linux tasks share plus `environment/workspace/` |
 | Constraint checking | The step verifier: `steps/<name>/tests/test.sh` calls `/tests/grade.py --stage <name>` |
 | Constraint definitions | Root `tests/`, uploaded to `/tests` in the verifier's container |
 | Reference | `steps/<name>/solution/solve.sh`, run by the `oracle` agent |
@@ -22,16 +22,15 @@ was checked against Harbor 0.26.0.
 ## Before the first run
 
 ```bash
-python3 -m frontierwork base
+python3 -m frontierwork image
 ```
 
-This builds the two base images, `localhost/frontierwork/linux-shell:24.04-r2`
-and `localhost/frontierwork/linux-desktop:24.04-r2`, on the machine whose
-Docker daemon will build the tasks. Harbor builds a task image from its
-`environment/Dockerfile` and expects the base to be there; without it the
-build stops at `FROM`. Harbor environments that build on a remote machine
-need the bases in a registry that machine can pull from, which the repository
-does not provide yet.
+This builds the image all Linux tasks share on the machine whose Docker daemon
+will build the tasks, and prints its name. Harbor builds a task image from its
+`environment/Dockerfile` and expects the shared image to be there; without it
+the build stops at `FROM`. Harbor environments that build on a remote machine
+need the image in a registry that machine can pull from, which the repository
+does not provide yet. `images/README.md` describes the image.
 
 ## What Harbor does with a task
 
@@ -48,30 +47,32 @@ last step's.
 
 ## Settings a task must keep
 
-`validate` enforces these in `task.toml`:
-
 ```toml
-multi_step_reward_strategy = "final"   # the score is the last stage's verdict
-artifacts = ["/workspace"]             # how the working directory reaches the verifier
+multi_step_reward_strategy = "final"
+artifacts = ["/workspace"]
 
 [task]
 name = "frontierwork/<task-id>"
 
 [verifier]
-environment_mode = "separate"          # constraints are checked in a clean container
+environment_mode = "separate"
 ```
 
-- No `min_reward` on a step: a failed stage does not stop the run, as it did
-  not stop the person.
-- No `tests/Dockerfile` and no `[verifier.environment]` image: the verifier
-  uses the task's own image.
-- No `workdir/setup.sh`: events release plain files.
+| Setting | Why | Rule |
+|---|---|---|
+| `multi_step_reward_strategy = "final"` | The score is the last stage's verdict | `config-reward-strategy` |
+| `artifacts = ["/workspace"]` | It is how the working directory reaches the verifier | `config-artifacts` |
+| `name = "frontierwork/<task-id>"` | Harbor job results name the task by it | `config-name` |
+| `environment_mode = "separate"` | Constraints are checked in a clean container | `config-verifier-separate` |
+| No `min_reward` on a step | A failed stage does not stop the run, as it did not stop the person | `config-no-min-reward` |
+| No `tests/Dockerfile` | The verifier uses the task's own image | `env-no-tests-image` |
+| No `workdir/setup.sh` | Events release plain files | `step-no-setup` |
 
 Set `[agent].timeout_sec` and `[verifier].timeout_sec` per stage from what the
 work needs; `[environment]` holds the CPU, memory and storage the toolchain
 needs. `[metadata]` carries the FrontierWork fields (`field`, `origin`,
-`expert_hours`, `toolchain`, `interface`, `release`), which Harbor stores and
-ignores.
+`expert_hours`, `toolchain`, `interface`, `release`, `packages`), which Harbor
+stores and ignores.
 
 Harbor's optional `root-agent` lint rule asks for a non-root agent user.
 FrontierWork tasks leave the agent as root, as on a person's own machine; the
@@ -95,9 +96,9 @@ python3 -m frontierwork admit tasks/<task-id> --harbor <jobs>/nop <jobs>/control
 
 `export` writes one task per run, named `<task-id>-as-<run>`, with each
 stage's `solution/` replaced by what that run submits. `admit --harbor` reads
-`steps/<stage>/verifier/constraints.json` from each trial and applies the
-admission rules to Harbor's own verdicts. Keep `<jobs>` and `<export-dir>`
-outside the repository.
+`steps/<stage>/verifier/constraints.json` from each trial, applies the
+admission rules to Harbor's own verdicts and writes `admission.json` in harbor
+mode. Keep `<jobs>` and `<export-dir>` outside the repository.
 
 ## Running an agent
 
@@ -124,10 +125,12 @@ A custom agent is passed by import path (`-a module.path:ClassName`). An agent
 with a shell only may run a desktop task as well; report which agent and which
 tools were used with any result.
 
-Checked on Harbor 0.26.0 with a scripted agent and no model: a two-step task
-built on the `linux-desktop` base, whose first step was done in a desktop
-editor through `xdotool` and whose second step was done through the shell
-tool, passed both steps in the separate verifier. `computer-1` has not been run with a model on a FrontierWork task.
+Checked on Harbor 0.26.0 with Docker on linux/arm64: `harbor lint` prints no
+finding for either example; `-a oracle` gives reward 1 and `-a nop` reward 0
+on `examples/vibclean-hum/` and on `examples/runsheet-update/`; an agent that
+follows a fixed script, with no model, and edits the sheet in Mousepad through
+`computer-1`'s own click, key and type actions gives reward 1 at both stages
+of `examples/runsheet-update/`. No run with a model has been made.
 
 The working directory always carries over between stages. Whether the agent
 also keeps its conversation is a run setting (`--resume-trajectory`, for

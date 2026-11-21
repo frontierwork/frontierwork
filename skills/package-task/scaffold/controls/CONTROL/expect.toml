@@ -1,7 +1,6 @@
-kind = "near-miss"     # alternative | near-miss | degenerate | stub | regression
-base = "reference"     # "reference": laid over the reference at the same stage; "none": stands alone
+kind = "near-miss"
+base = "reference"
 note = "__ONE_SENTENCE_WHAT_THIS_RESULT_IS__"
 
-# Exactly the constraints this result fails, per stage. Omit a stage it passes.
 [stage."01-request"]
 fails = ["__constraint-id__"]
