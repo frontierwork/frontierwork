@@ -50,7 +50,7 @@ def cmd_validate(args) -> int:
     failed = 0
     for task_dir in spec.find_tasks(args.paths):
         report = validate_mod.validate(task_dir)
-        for line in report.lines():
+        for line in report.errors:
             print(line)
         print(f"{task_dir.name}: {len(report.errors)} errors")
         failed += bool(report.errors)
@@ -158,7 +158,7 @@ def cmd_rules(args) -> int:
 
 def cmd_check(args) -> int:
     report = check_mod.run(tuple(COMMANDS))
-    for line in report.lines():
+    for line in report.errors:
         print(line)
     print(f"check: {len(report.errors)} errors")
     return 1 if report.errors else 0

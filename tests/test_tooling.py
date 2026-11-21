@@ -31,7 +31,7 @@ class Validate(TaskCopy):
     def test_finder_files_are_ignored(self):
         for rel in (".DS_Store", "tests/.DS_Store", "environment/workspace/.DS_Store"):
             write(self.task / rel)
-        self.assertEqual(validate.validate(self.task).lines(), [])
+        self.assertEqual(validate.validate(self.task).errors, [])
 
     def test_exit_code_follows_the_errors(self):
         self.assertEqual(cli("validate", self.task).returncode, 0)
@@ -136,6 +136,7 @@ class Commands(TaskCopy):
         found = validate.validate(task).ids()
         self.assertIn("layout-placeholders", found)
         self.assertNotIn("layout-generated", found)
+        self.assertNotIn("layout-card-tables", found)
         self.assertNotIn("layout-readable", found)
 
     def test_new_refuses_bad_names(self):
@@ -203,7 +204,7 @@ class Image(Scratch):
                       image.dockerfile(None, image_dir))
         report = rules.Report(image_dir, ".")
         image.check(report, image_dir)
-        self.assertEqual(report.lines(), [])
+        self.assertEqual(report.errors, [])
 
 
 def archive(member: str, content: bytes) -> bytes:
@@ -426,7 +427,7 @@ class Record(TaskCopy):
     def test_the_committed_record_is_current(self):
         report = rules.Report(self.task.parent, self.task.name)
         record.check(report, self.task)
-        self.assertEqual(report.lines(), [])
+        self.assertEqual(report.errors, [])
 
 
 class Text(Scratch):

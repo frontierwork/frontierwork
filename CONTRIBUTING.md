@@ -70,7 +70,8 @@ change to the task, run it again.
 ## Open a pull request
 
 One task per pull request, with `[metadata].release = "candidate"`. The
-template asks for the output of the commands above. A reviewer follows
+template asks for what the committed `admission.json` records and for the
+output of the Harbor checks. A reviewer follows
 `skills/review-task/SKILL.md`: they read the task as the agent meets it, try to
 pass the checks with a wrong result, and try to fail them with a right one. A
 maintainer sets the release to `admitted`.

@@ -11,7 +11,6 @@ keywords = []
 field = "__FIELD__"
 origin = "__INDUSTRY_OR_RESEARCH__"
 expert_hours = 0
-difficulty = "__HOURS_DAYS_OR_WEEKS__"
 toolchain = "__PROGRAMS_THE_PERSON_USED_WITH_VERSIONS__"
 interface = "__SHELL_OR_DESKTOP__"
 release = "candidate"

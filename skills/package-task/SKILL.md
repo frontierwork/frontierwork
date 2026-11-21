@@ -37,7 +37,7 @@ never edited.
 tasks/<task-id>/
 ├── task.toml                     Harbor task config
 ├── instruction.md                the message as it was sent
-├── README.md                     reviewer card (five fixed headings)
+├── README.md                     reviewer card (five fixed headings; sync writes its two tables)
 ├── admission.json                written by admit --docker; committed
 ├── environment/
 │   ├── Dockerfile                generated: the shared image plus workspace/
@@ -123,7 +123,8 @@ Run every command from the repository root.
 6. Read `constraints.md`. Write `tests/constraints.toml` row by row with the
    contributor, then one function per row in `tests/checks.py`.
 7. Read `admission.md`. Write the controls and their `expect.toml`.
-8. Fill `README.md`.
+8. Write the prose of `README.md`; `python3 -m frontierwork sync` writes its two
+   tables.
 9. Run `python3 -m frontierwork validate tasks/<task-id>` until it reports zero
    errors. Each finding names its rule and says what to do.
 10. Run `python3 -m frontierwork admit --docker tasks/<task-id>` until it prints
@@ -138,10 +139,11 @@ Run every command from the repository root.
 
 ## Before you report
 
-- [ ] `harbor lint` prints no finding; the oracle run scores 1 and the nop run 0.
+- [ ] Your report gives `mode`, `platform`, `image` and `admitted` from
+      `admission.json`, the output of `harbor lint`, and the reward of the oracle
+      run and of the nop run, and names each of them you did not run.
 - [ ] An alternative control built without looking at the reference passes.
 - [ ] The message reads as the person wrote it and stands on its own given the
       working directory.
-- [ ] The tables in `README.md` match `constraints.toml` and `controls/`.
 - [ ] `## Origin` records what was replaced to make the task releasable.
 - [ ] Your report lists every point you decided without the contributor.

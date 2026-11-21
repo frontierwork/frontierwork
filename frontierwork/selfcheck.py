@@ -11,7 +11,7 @@ from . import agents, packages, rules, spec, sync, text
 
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
-    "README.md", "README_zh.md", "examples", "frontierwork", "images", "pyproject.toml",
+    "README.md", "README_zh.md", "doc", "examples", "frontierwork", "images", "pyproject.toml",
     "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
@@ -25,6 +25,9 @@ DOCUMENTS = (
     "CLAUDE.md",
     "CONTRIBUTING.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
+    "doc/positioning.md",
+    "doc/admission-sheet.md",
+    "doc/ale-trajectory-analysis.md",
     "images/README.md",
     "tasks/README.md",
     "skills/package-task/SKILL.md",

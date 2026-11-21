@@ -17,7 +17,6 @@ __WHAT_A_COMPETENT_PERSON_HAS_TO_NOTICE that the message does not say__
 
 | Id | Group | Source | What it states |
 |---|---|---|---|
-| `__ID__` | goal | request | __STATEMENT__ |
 
 __HOW_THE_CHECKS_MEASURE: the entry point they call and the data they use__
 
@@ -27,7 +26,6 @@ __THE_ROUTE_THE_REFERENCE_TAKES, in two sentences__
 
 | Control | Kind | Fails |
 |---|---|---|
-| `__NAME__` | alternative | nothing |
 
 ## Environment
 

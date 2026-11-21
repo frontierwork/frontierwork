@@ -4,7 +4,6 @@ BEARING_HZ = 120.0
 
 
 def remove_lines(x, sample_rate_hz, freqs_hz):
-    """Keep the bearing line and nothing else."""
     step = 2 * math.pi * BEARING_HZ / sample_rate_hz
     cos = [math.cos(step * i) for i in range(len(x))]
     sin = [math.sin(step * i) for i in range(len(x))]

@@ -22,6 +22,12 @@ def renamed(task: Path) -> Path:
     return task.rename(task.with_name("Vib_Clean"))
 
 
+def under_tasks(task: Path) -> Path:
+    home = task.parent / "tasks"
+    home.mkdir()
+    return task.rename(home / task.name)
+
+
 def move(source: Path, target: Path) -> None:
     source.rename(target)
 
@@ -69,9 +75,9 @@ TASK = {
     "config-origin": lambda t: edit(t / TOML, 'origin = "research"', 'origin = "hobby"'),
     "config-interface": lambda t: edit(t / TOML, 'interface = "shell"', 'interface = "voice"'),
     "config-expert-hours": lambda t: edit(t / TOML, "expert_hours = 3", "expert_hours = 0"),
-    "config-difficulty": lambda t: edit(t / TOML, 'difficulty = "hours"', 'difficulty = "days"'),
     "config-toolchain": lambda t: sub(t / TOML, r"(?m)^toolchain = .*$", 'toolchain = ""'),
     "config-release": lambda t: edit(t / TOML, 'release = "format-example"', 'release = "draft"'),
+    "config-release-directory": under_tasks,
     "config-packages": lambda t: edit(t / TOML, "packages = []", 'packages = ["nosuch-1.0"]'),
     "env-workspace": lambda t: shutil.rmtree(t / "environment/workspace"),
     "env-no-tests-image": lambda t: write(t / "tests/Dockerfile"),
@@ -92,10 +98,11 @@ TASK = {
     "constraint-group": lambda t: edit(t / CONSTRAINTS, 'group = "goal"', 'group = "aim"'),
     "constraint-source": lambda t: edit(t / CONSTRAINTS, 'source = "request"', 'source = "guess"'),
     "constraint-text": lambda t: sub(t / CONSTRAINTS, r"(?m)^statement = .*$", 'statement = ""'),
+    "constraint-evidence-visible": lambda t: edit(t / CONSTRAINTS, 'normally read to."',
+                                                  'normally read to; controls/alt-notch stays within 1 %."'),
     "constraint-check-function": lambda t: edit(t / CONSTRAINTS, 'check = "detrend_kept"',
                                                 'check = "missing_fn"'),
-    "constraint-args": lambda t: edit(t / CONSTRAINTS, 'args = { rig = "rig_a", max_g = 0.02 }',
-                                      'args = "rig_a"'),
+    "constraint-args": lambda t: edit(t / CONSTRAINTS, "args = { max_g = 0.02 }", 'args = "max_g"'),
     "constraint-goal-source": lambda t: edit(t / CONSTRAINTS, 'source = "request"', 'source = "field"'),
     "constraint-preserve": lambda t: edit(t / CONSTRAINTS, 'group = "preserve"', 'group = "valid"', -1),
     "constraint-valid": lambda t: edit(t / CONSTRAINTS, 'group = "valid"', 'group = "preserve"', -1),
@@ -108,6 +115,7 @@ TASK = {
     "control-expect-fails": lambda t: edit(t / NEAR, 'fails = ["hum-removed"]', 'fails = ["no-such-id"]'),
     "control-alternative-complete": lambda t: edit(t / ALT, 'base = "none"', 'base = "reference"'),
     "control-wrong-fails": lambda t: edit(t / NEAR, 'fails = ["hum-removed"]', "fails = []"),
+    "control-kind-group": lambda t: edit(t / NEAR, 'kind = "near-miss"', 'kind = "degenerate"'),
     "control-alternative": lambda t: shutil.rmtree(t / "controls/alt-notch"),
     "control-wrong": only_alternative,
     "layout-readme": lambda t: edit(t / "README.md", "## Origin", "## Source"),
@@ -116,6 +124,7 @@ TASK = {
     "layout-placeholders": lambda t: append(t / "README.md", "\n__TODO__\n"),
     "layout-entries": lambda t: write(t / "notes.txt"),
     "layout-generated": lambda t: append(t / "tests/grade.py", "\nEXTRA = 1\n"),
+    "layout-card-tables": lambda t: edit(t / "README.md", "| `hum-removed` | goal |", "| `hum-removed` | valid |"),
     "layout-readable": lambda t: write(t / TOML, "[task\n"),
     "layout-no-comments": lambda t: write(t / TOML, "# note\n" + (t / TOML).read_text(encoding="utf-8")),
 }
@@ -196,7 +205,7 @@ RECORD = ("record-present", "record-current", "record-admitted")
 
 class TaskRules(Scratch):
     def test_the_example_breaks_no_rule(self):
-        self.assertEqual(validate.validate(self.copy_task()).lines(), [])
+        self.assertEqual(validate.validate(self.copy_task()).errors, [])
 
     def test_each_rule_refuses_its_mutation(self):
         for rule_id, mutate in TASK.items():
@@ -204,6 +213,24 @@ class TaskRules(Scratch):
                 task = self.copy_task(rule_id)
                 task = mutate(task) or task
                 self.assertIn(rule_id, validate.validate(task).ids())
+
+    def test_the_card_headings_keep_their_order(self):
+        task = self.copy_task()
+        for old, new in (("## Origin", "## Held"), ("## Request", "## Origin"), ("## Held", "## Request")):
+            edit(task / "README.md", old, new)
+        self.assertEqual(validate.validate(task).ids(), {"layout-readme"})
+
+    def test_evidence_may_name_a_directory_the_working_directory_holds(self):
+        task = self.copy_task()
+        write(task / "environment/workspace/controls/pid.py", "GAIN = 1.0\n")
+        edit(task / CONSTRAINTS, 'normally read to."', 'normally read to; see controls/pid.py."')
+        self.assertNotIn("constraint-evidence-visible", validate.validate(task).ids())
+
+    def test_a_control_adds_no_comment_of_its_own(self):
+        task = self.copy_task()
+        changed = task / "controls/near-miss-80/files/vibclean/hum.py"
+        append(changed, "\n# eighty percent\n")
+        self.assertEqual(validate.validate(task).ids(at=changed), {"layout-no-comments"})
 
 
 class ImageRules(Scratch):
