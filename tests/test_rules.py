@@ -54,7 +54,12 @@ def loose_hook(task: Path) -> None:
 
 
 def grading_hook(task: Path) -> None:
-    hook(task, "setup.sh", "#!/bin/bash\ncp /tests/constraints.toml /workspace/x\n")
+    hook(task, "setup.sh", "#!/bin/bash\ncp /tests/constraints.toml /root/code/vibclean/x\n")
+    hook(task, "ready.sh")
+
+
+def evaluation_hook(task: Path) -> None:
+    hook(task, "setup.sh", "#!/bin/bash\nstart-simulated-service\n")
     hook(task, "ready.sh")
 
 
@@ -68,9 +73,10 @@ TASK = {
     "config-directory-name": renamed,
     "config-description": lambda t: sub(t / TOML, r"(?m)^description = .*$", 'description = ""'),
     "config-no-artifacts": lambda t: edit(t / TOML, 'schema_version = "1.4"',
-                                          'schema_version = "1.4"\nartifacts = ["/workspace"]'),
+                                          'schema_version = "1.4"\nartifacts = ["/root/code/vibclean"]'),
     "config-single-step": lambda t: append(t / TOML, '\n[[steps]]\nname = "extra"\n'),
     "config-verifier-shared": lambda t: edit(t / TOML, 'environment_mode = "shared"', 'environment_mode = "separate"'),
+    "config-workdir": lambda t: edit(t / TOML, 'workdir = "code/vibclean"', 'workdir = "/home/ann/vibclean"'),
     "config-field": lambda t: edit(t / TOML, 'field = "vibration signal processing"', 'field = ""'),
     "config-origin": lambda t: edit(t / TOML, 'origin = "research"', 'origin = "hobby"'),
     "config-interface": lambda t: edit(t / TOML, 'interface = "shell"', 'interface = "voice"'),
@@ -85,14 +91,16 @@ TASK = {
     "env-hooks-pair": lone_hook,
     "env-hooks-executable": loose_hook,
     "env-hooks-no-grading": grading_hook,
+    "env-hooks-neutral-names": evaluation_hook,
     "config-healthcheck": undeclared_ready,
+    "config-agent-user": lambda t: edit(t / TOML, "[agent]\n", '[agent]\nuser = "agent"\n'),
     "request-message": lambda t: write(t / MESSAGE, ""),
     "request-message-grading": lambda t: append(t / MESSAGE, "\nRun /tests/grade.py to check.\n"),
     "request-message-procedure": lambda t: append(t / MESSAGE, "\n1. a\n2. b\n3. c\n"),
     "request-reference": lambda t: shutil.rmtree(t / "solution/files"),
     "constraint-file": lambda t: (t / CHECKS).unlink(),
     "constraint-checks-parse": lambda t: append(t / CHECKS, "\ndef (:\n"),
-    "constraint-checks-workspace": lambda t: append(t / CHECKS, '\nROOT = "/workspace"\n'),
+    "constraint-checks-workspace": lambda t: append(t / CHECKS, '\nROOT = "/root/code/vibclean"\n'),
     "constraint-goal": lambda t: edit(t / CONSTRAINTS, 'group = "goal"', 'group = "valid"', -1),
     "constraint-id": lambda t: edit(t / CONSTRAINTS, 'id = "hum-removed"', 'id = "Hum_Removed"'),
     "constraint-group": lambda t: edit(t / CONSTRAINTS, 'group = "goal"', 'group = "aim"'),
@@ -131,7 +139,7 @@ TASK = {
 
 DOCKERFILE = "Dockerfile"
 PACKAGE = "packages/mousepad-0.6.1"
-END = "WORKDIR /workspace\n"
+END = "WORKDIR /root\n"
 
 IMAGE = {
     "image-from-digest": lambda d: sub(d / DOCKERFILE, r"@sha256:[0-9a-f]{64}", ""),
@@ -231,6 +239,14 @@ class TaskRules(Scratch):
         changed = task / "controls/near-miss-80/files/vibclean/hum.py"
         append(changed, "\n# eighty percent\n")
         self.assertEqual(validate.validate(task).ids(at=changed), {"layout-no-comments"})
+
+    def test_an_agent_user_needs_the_account_it_names(self):
+        task = self.copy_task()
+        edit(task / TOML, "[agent]\n", '[agent]\nuser = "agent"\n')
+        hook(task, "setup.sh", "#!/bin/bash\nid agent >/dev/null 2>&1 || useradd -m -s /bin/bash agent\n")
+        self.assertNotIn("config-agent-user", validate.validate(task).ids())
+        edit(task / TOML, 'user = "agent"', 'user = "ann"')
+        self.assertIn("config-agent-user", validate.validate(task).ids())
 
 
 class ImageRules(Scratch):

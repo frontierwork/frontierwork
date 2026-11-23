@@ -12,7 +12,9 @@ ROOT_RELEASES = {"tasks": ("candidate", "admitted"), "examples": ("format-exampl
 TASK_ROOTS = tuple(ROOT_RELEASES)
 
 ORG = "frontierwork"
-WORKSPACE = "/workspace"
+HOME = "/root"
+WORKDIR_FILE = "/opt/fw-env/workdir"
+AGENT_USER = "agent"
 IMAGE_REPO = "localhost/frontierwork/linux"
 PACKAGE_ROOT = "/opt/frontierwork/packages"
 PLATFORMS = ("linux/amd64", "linux/arm64")
@@ -32,6 +34,7 @@ HIDDEN_ENTRIES = ("solution", "controls")
 CONTROL_BASES = ("none", "reference")
 RESERVED_RUNS = ("nop", "reference")
 
+WORKDIR_RE = re.compile(r"^(?!\.)[A-Za-z0-9._-]+(/(?!\.)[A-Za-z0-9._-]+)*$")
 ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PACKAGE_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*-[0-9][a-z0-9.]*$")
 COMMAND_RE = re.compile(r"^[A-Za-z0-9._+-]+$")

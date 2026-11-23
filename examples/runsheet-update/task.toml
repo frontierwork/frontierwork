@@ -13,6 +13,7 @@ origin = "research"
 expert_hours = 1
 toolchain = "Mousepad 0.6.1, Python 3.12 standard library"
 interface = "desktop"
+workdir = "Documents/runsheet"
 release = "format-example"
 packages = ["mousepad-0.6.1"]
 

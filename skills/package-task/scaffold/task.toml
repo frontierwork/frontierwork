@@ -13,6 +13,7 @@ origin = "__INDUSTRY_OR_RESEARCH__"
 expert_hours = 0
 toolchain = "__PROGRAMS_THE_PERSON_USED_WITH_VERSIONS__"
 interface = "__SHELL_OR_DESKTOP__"
+workdir = "code/__PROJECT__"
 release = "candidate"
 packages = []
 

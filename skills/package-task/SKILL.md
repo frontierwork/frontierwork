@@ -98,8 +98,10 @@ do not invent it.
 
 Run every command from the repository root.
 
-1. Read `task-form.md`. Decide whether the material qualifies. If it does not,
-   say which test it fails and stop.
+1. Read `task-form.md`, then run lane A of `../taste-task/SKILL.md` on the
+   raw material. Decide whether the material qualifies. If it does not, say
+   which test it fails and stop; a weak item goes back to the contributor as a
+   question.
 2. Create the directory:
    `python3 -m frontierwork new <task-id>`
 3. Fill `environment/workspace/` with the working directory. Name the programs

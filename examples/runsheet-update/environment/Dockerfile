@@ -1,6 +1,7 @@
-FROM localhost/frontierwork/linux:24.04-7a1e0447f4c3
+FROM localhost/frontierwork/linux:24.04-ec4af115015f
 
 COPY entrypoint.sh setup.s[h] ready.s[h] /opt/fw-env/
-COPY workspace/ /workspace/
-WORKDIR /workspace
+COPY workspace/ /root/Documents/runsheet/
+WORKDIR /root/Documents/runsheet
+RUN pwd > /opt/fw-env/workdir
 ENTRYPOINT ["/opt/fw-env/entrypoint.sh"]

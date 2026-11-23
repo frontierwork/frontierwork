@@ -463,10 +463,10 @@ class Text(Scratch):
         self.assertEqual(text.fetches("git status && echo curl"), [])
 
     def test_dockerfile_instructions(self):
-        source = "FROM a\nRUN one \\\n    && two\n\nWORKDIR /workspace\n"
+        source = "FROM a\nRUN one \\\n    && two\n\nWORKDIR /root\n"
         found = text.instructions(source)
         self.assertEqual([keyword for keyword, _ in found], ["FROM", "RUN", "WORKDIR"])
-        self.assertEqual(found[-1], ("WORKDIR", "/workspace"))
+        self.assertEqual(found[-1], ("WORKDIR", "/root"))
 
 
 if __name__ == "__main__":

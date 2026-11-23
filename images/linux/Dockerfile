@@ -61,4 +61,4 @@ RUN for p in python3 git curl node npm rg Xvfb startxfce4 xfce4-terminal xdotool
     done \
     && test -x /usr/bin/chromium
 
-WORKDIR /workspace
+WORKDIR /root

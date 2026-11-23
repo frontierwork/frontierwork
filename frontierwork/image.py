@@ -132,7 +132,7 @@ def check(report, image_dir: Path = spec.IMAGE_DIR) -> None:
         report.add("image-apt-snapshot", path)
     if ("ARG", "APT_MIRROR=") not in rows:
         report.add("image-apt-mirror", path)
-    if not rows or rows[-1] != ("WORKDIR", spec.WORKSPACE):
+    if not rows or rows[-1] != ("WORKDIR", spec.HOME):
         report.add("image-workdir", path)
     if any(keyword == "ADD" for keyword, _ in rows):
         report.add("image-no-fetch", path, "ADD")

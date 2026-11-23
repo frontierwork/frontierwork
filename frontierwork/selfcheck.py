@@ -27,6 +27,7 @@ DOCUMENTS = (
     ".github/PULL_REQUEST_TEMPLATE.md",
     "doc/positioning.md",
     "doc/admission-sheet.md",
+    "doc/contribution-guide.md",
     "doc/ale-trajectory-analysis.md",
     "images/README.md",
     "tasks/README.md",
@@ -38,6 +39,8 @@ DOCUMENTS = (
     "skills/package-task/scaffold/README.md",
     "skills/package-task/scaffold/instruction.md",
     "skills/review-task/SKILL.md",
+    "skills/run-tasks/SKILL.md",
+    "skills/taste-task/SKILL.md",
 )
 STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "skills/package-task/scaffold/tests/grade.py")
 POINTER = "@AGENTS.md"

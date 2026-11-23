@@ -13,6 +13,7 @@ origin = "research"
 expert_hours = 3
 toolchain = "Python 3.12 standard library"
 interface = "shell"
+workdir = "code/vibclean"
 release = "format-example"
 packages = []
 
