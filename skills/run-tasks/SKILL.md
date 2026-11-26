@@ -16,11 +16,15 @@ bash skills/run-tasks/run.sh claude-code -m <model> -p examples/vibclean-hum
 # codex
 export OPENAI_API_KEY=...  OPENAI_BASE_URL=...
 bash skills/run-tasks/run.sh codex -m <model> -p tasks
+
+# antigravity-cli (agy)
+export GEMINI_API_KEY=...
+bash skills/run-tasks/run.sh antigravity-cli -m gemini/<model> -p tasks
 ```
 
 | Argument | Meaning | Default |
 |---|---|---|
-| `<agent>` | Harbor agent name; `claude-code` and `codex` are mounted from `cache/` | required |
+| `<agent>` | Harbor agent name; `claude-code`, `codex` and `antigravity-cli` (`agy`) are mounted from `cache/` | required |
 | `-m`, `FW_MODEL` | Model name, as the gateway names it | required |
 | `-p` | A task directory, or a directory of tasks | `tasks` |
 | `-o`, `FW_JOBS` | Where Harbor writes the jobs; keep it outside the repository | `~/frontierwork-jobs/<timestamp>` |

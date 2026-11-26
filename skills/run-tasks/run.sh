@@ -32,6 +32,15 @@ fi
 case $agent in
   claude-code) key=ANTHROPIC_API_KEY; base=ANTHROPIC_BASE_URL ;;
   codex) key=OPENAI_API_KEY; base=OPENAI_BASE_URL ;;
+  antigravity-cli)
+    if [ "${AGY_ADC_AUTH:-}" = "true" ] || [ -n "${AGY_LLM_GATEWAY_URL:-}" ]; then
+      key=; base=AGY_LLM_GATEWAY_URL
+    elif [ -n "${GOOGLE_API_KEY:-}" ]; then
+      key=GOOGLE_API_KEY; base=GOOGLE_GEMINI_BASE_URL
+    else
+      key=GEMINI_API_KEY; base=GOOGLE_GEMINI_BASE_URL
+    fi
+    ;;
   *) key=; base= ;;
 esac
 if [ -n "$key" ]; then [ -n "${!key:-}" ] || die "export $key first"; fi

@@ -38,6 +38,8 @@ DOCUMENTS = (
     "skills/package-task/harbor.md",
     "skills/package-task/scaffold/README.md",
     "skills/package-task/scaffold/instruction.md",
+    "skills/review-grader/SKILL.md",
+    "skills/review-grader/pitfalls.md",
     "skills/review-task/SKILL.md",
     "skills/run-tasks/SKILL.md",
     "skills/taste-task/SKILL.md",

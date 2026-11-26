@@ -48,10 +48,12 @@ steps below.
    - Does `group` fit? A `preserve` row must hold on the starting project; a
      `goal` row must come from the message.
 
-4. **Read the checks.** For each function in `tests/checks.py` confirm that it
+4. **Read and audit the checks.** For each function in `tests/checks.py` confirm that it
    runs the project through the entry point the project already had, measures
    the result on inputs absent from the working directory, and reads nothing
-   the submission says about itself.
+   the submission says about itself. Run `../review-grader/SKILL.md` to audit
+   false negatives, false positives, mock-service protocol fidelity, numeric/format
+   tolerances, L0–L3 robustness and control independence.
 
 5. **Audit the runtime boundary.** Treat the container as part of the task,
    not as an implementation detail.
