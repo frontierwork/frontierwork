@@ -64,7 +64,7 @@ environment_mode = "shared"
 Set `[agent].timeout_sec` and `[verifier].timeout_sec` from what the work
 needs; `[environment]` holds the CPU, memory and storage the toolchain
 needs. `[metadata]` carries the FrontierWork fields (`field`, `origin`,
-`expert_hours`, `toolchain`, `interface`, `workdir`, `release`, `packages`), which Harbor
+`difficulty`, `toolchain`, `interface`, `workdir`, `release`, `packages`), which Harbor
 stores and ignores.
 
 Harbor's `shared-verifier` lint rule is silenced in `task.toml` under

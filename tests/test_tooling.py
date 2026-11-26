@@ -413,9 +413,15 @@ class Record(TaskCopy):
         write(self.task / spec.RECORD, "{}\n")
         write(self.task / "tests/.DS_Store")
         write(self.task / "tests/__pycache__/checks.cpython-312.pyc")
+        append(self.task / "README.md", "\nmore\n")
+        edit(self.task / "task.toml", 'difficulty = "hours"', 'difficulty = "days"')
+        edit(self.task / "task.toml", 'release = "format-example"', 'release = "admitted"')
         self.assertEqual(record.content_hash(self.task), before)
-        append(self.task / "instruction.md", "\nmore\n")
+        edit(self.task / "task.toml", "timeout_sec = 600.0", "timeout_sec = 900.0")
         self.assertNotEqual(record.content_hash(self.task), before)
+        after_timeout = record.content_hash(self.task)
+        append(self.task / "instruction.md", "\nmore\n")
+        self.assertNotEqual(record.content_hash(self.task), after_timeout)
 
     def test_writing_twice_gives_the_same_bytes(self):
         result = {"task": self.task.name, "admitted": True, "problems": [], "runs": []}

@@ -116,18 +116,21 @@ rule, the run, and in parentheses the constraints concerned. The last line is `a
 ## The record
 
 `admit --docker` and `admit --harbor` write `admission.json` at the task root:
-the task id, a hash of every other file of the task, the image name, the mode,
-the platform, the verdict, the findings and each run's result.
-It holds no time stamp, so replaying an unchanged task on the platform the
-record names writes the same bytes.
-Commit it with the task.
+the task id, a hash of the task's evaluation files (excluding `README.md` and
+descriptive catalog fields of `task.toml` such as `difficulty`, `release`,
+`description`, `authors`, `keywords`, `field`, `origin` and `toolchain`), the
+image name, the mode, the platform, the verdict, the findings and each run's
+result. It holds no time stamp, so replaying an unchanged task on the platform
+the record names writes the same bytes. Commit it with the task.
 
 `python3 -m frontierwork check` reads the record and does not replay. It
 refuses a task with no record (`record-present`), with a record written for
-other files or another image (`record-current`), or with a record that is not
-an admitted replay (`record-admitted`); it also judges the recorded runs again
-under the `admit` rules. The record goes stale with any change to a file of the
-task and with any change to the image: run `admit --docker` again.
+other evaluation files or another image (`record-current`), or with a record
+that is not an admitted replay (`record-admitted`); it also judges the recorded
+runs again under the `admit` rules. The record goes stale with any change to an
+evaluation file, runtime `task.toml` setting or the image: run `admit --docker`
+again. Pure catalog edits (`difficulty`, `release`, `README.md`) do not
+invalidate it.
 
 The record holds results, not proof. Nothing in it shows that a replay produced
 them, so `check` cannot tell a replayed record from one written by hand. A

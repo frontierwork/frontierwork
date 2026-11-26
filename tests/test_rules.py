@@ -96,7 +96,7 @@ TASK = {
     "config-field": lambda t: edit(t / TOML, 'field = "vibration signal processing"', 'field = ""'),
     "config-origin": lambda t: edit(t / TOML, 'origin = "research"', 'origin = "hobby"'),
     "config-interface": lambda t: edit(t / TOML, 'interface = "shell"', 'interface = "voice"'),
-    "config-expert-hours": lambda t: edit(t / TOML, "expert_hours = 3", "expert_hours = 0"),
+    "config-difficulty": lambda t: edit(t / TOML, 'difficulty = "hours"', 'difficulty = "months"'),
     "config-toolchain": lambda t: sub(t / TOML, r"(?m)^toolchain = .*$", 'toolchain = ""'),
     "config-release": lambda t: edit(t / TOML, 'release = "format-example"', 'release = "draft"'),
     "config-release-directory": under_tasks,
@@ -435,6 +435,9 @@ class RecordRules(Scratch):
     def test_record_current(self):
         self.assertEqual(self.found("other"), {"record-current"})
         append(self.task / "README.md", "\nmore\n")
+        edit(self.task / TOML, 'difficulty = "hours"', 'difficulty = "days"')
+        self.assertEqual(self.found(), set())
+        append(self.task / "instruction.md", "\nmore\n")
         self.assertEqual(self.found(), {"record-current"})
         write(self.task / spec.RECORD, "{")
         self.assertEqual(self.found(), {"record-current"})
