@@ -34,3 +34,20 @@ member = "codex-aarch64-unknown-linux-musl"
 [codex.platforms."linux/arm64".codex-code-mode-host]
 url = "https://github.com/openai/codex/releases/download/rust-v{version}/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz"
 member = "codex-code-mode-host-aarch64-unknown-linux-musl"
+
+[antigravity-cli]
+version = "1.5.12"
+command = "agy"
+target = "/usr/local/bin"
+latest = "https://github.com/google-antigravity/antigravity-cli/releases/latest"
+
+[antigravity-cli.env]
+AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+
+[antigravity-cli.platforms."linux/amd64".agy]
+url = "https://github.com/google-antigravity/antigravity-cli/releases/download/{version}/agy_cli_linux_x64.tar.gz"
+member = "antigravity"
+
+[antigravity-cli.platforms."linux/arm64".agy]
+url = "https://github.com/google-antigravity/antigravity-cli/releases/download/{version}/agy_cli_linux_arm64.tar.gz"
+member = "antigravity"

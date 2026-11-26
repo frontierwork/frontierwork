@@ -5,6 +5,7 @@ import io
 import re
 import shlex
 import tokenize
+import warnings
 from pathlib import Path
 
 PUNCTUATION = frozenset("();<>|&")
@@ -37,7 +38,9 @@ def _python_comments(source: str) -> list:
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
             if token.type == tokenize.COMMENT and not (token.start[0] == 1 and token.string.startswith("#!")):
                 found.add(token.start[0])
-        tree = ast.parse(source)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source)
     except (SyntaxError, tokenize.TokenError, IndentationError):
         return sorted(found)
     for node in ast.walk(tree):

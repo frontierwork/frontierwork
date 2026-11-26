@@ -1,8 +1,8 @@
 {
   "admitted": true,
-  "content_sha256": "63feb6cf6fe7647303533673e4549a5e3f1f22adc3d88a65e367af2b0e0c7dd2",
+  "content_sha256": "ac2e0606ed5de3747ec028341a43dc547a6511e7c38e39fafe5f0a76deff58ce",
   "format": 2,
-  "image": "localhost/frontierwork/linux:24.04-ec4af115015f",
+  "image": "localhost/frontierwork/linux:24.04-c6b23254109f",
   "mode": "docker",
   "platform": "linux/arm64",
   "problems": [],

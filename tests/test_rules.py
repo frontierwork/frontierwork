@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import Scratch, append, cli, edit, graded, ideal, rule_ids, sub, write
 
-from frontierwork import agents, image, record, replay, rules, selfcheck, spec, sync, validate
+from frontierwork import agents, data, image, record, replay, rules, selfcheck, spec, sync, validate
 
 TOML = "task.toml"
 CONSTRAINTS = "tests/constraints.toml"
@@ -66,6 +68,20 @@ def evaluation_hook(task: Path) -> None:
 def undeclared_ready(task: Path) -> None:
     hook(task, "setup.sh")
     hook(task, "ready.sh")
+
+
+def manifested(task: Path) -> None:
+    data.write_manifest(task, data.describe(task))
+
+
+def data_drift(task: Path) -> None:
+    manifested(task)
+    write(task / "environment/workspace/notes.txt", "added\n")
+
+
+def data_unignored(task: Path) -> None:
+    manifested(task)
+    (task / spec.DATA_IGNORE).unlink()
 
 
 TASK = {
@@ -134,6 +150,9 @@ TASK = {
     "layout-generated": lambda t: append(t / "tests/grade.py", "\nEXTRA = 1\n"),
     "layout-card-tables": lambda t: edit(t / "README.md", "| `hum-removed` | goal |", "| `hum-removed` | valid |"),
     "layout-readable": lambda t: write(t / TOML, "[task\n"),
+    "data-manifest": lambda t: write(t / spec.DATA, "{"),
+    "data-current": data_drift,
+    "data-ignore": data_unignored,
     "layout-no-comments": lambda t: write(t / TOML, "# note\n" + (t / TOML).read_text(encoding="utf-8")),
 }
 
@@ -369,6 +388,9 @@ class AdmitRules(Scratch):
         if shutil.which("docker") is None:
             self.skipTest("docker is not available")
         entry = self.path / "environment" / "entrypoint.sh"
+        base = (entry.parent / "Dockerfile").read_text().split()[1]
+        if subprocess.run(["docker", "image", "inspect", base], capture_output=True).returncode != 0:
+            self.skipTest("the shared image is not built; run python3 -m frontierwork image")
         sound = entry.read_text()
         start = sound.index("(\n    while")
         end = sound.index('exec "$@"')
@@ -434,6 +456,58 @@ class RecordRules(Scratch):
         reference["constraints"][0]["passed"] = False
         self.save(runs=runs)
         self.assertEqual(self.found(), {"record-admitted"})
+
+
+class DataRules(Scratch):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {data.STORE_ENV: str(self.tmp / "store")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.path = self.copy_task()
+
+    def remove(self) -> dict:
+        kept = {rel: data.tree_hash(self.path / rel) for rel in data.parts_of(self.path)}
+        for rel in kept:
+            shutil.rmtree(self.path / rel)
+        return kept
+
+    def test_a_manifest_breaks_no_rule(self):
+        manifested(self.path)
+        self.assertEqual(validate.validate(self.path).errors, [])
+
+    def test_a_task_without_its_data_breaks_no_rule(self):
+        data.save(self.path)
+        self.remove()
+        self.assertEqual(validate.validate(self.path).errors, [])
+
+    def test_the_content_hash_does_not_depend_on_the_data_being_present(self):
+        data.save(self.path)
+        present = record.content_hash(self.path)
+        self.remove()
+        self.assertEqual(record.content_hash(self.path), present)
+
+    def test_restore_returns_what_save_stored(self):
+        data.save(self.path)
+        kept = self.remove()
+        self.assertEqual(sorted(data.restore(self.path)), sorted(kept))
+        self.assertEqual({rel: data.tree_hash(self.path / rel) for rel in kept}, kept)
+        self.assertEqual(data.restore(self.path), [])
+
+    def test_restore_refuses_a_directory_that_differs(self):
+        data.save(self.path)
+        write(self.path / "environment/workspace/notes.txt", "x\n")
+        with self.assertRaises(spec.TaskError):
+            data.restore(self.path)
+
+    def test_restore_refuses_a_tampered_copy(self):
+        data.save(self.path)
+        self.remove()
+        write(data.stored_path(self.path.name, "environment/workspace") / "tampered.txt", "x\n")
+        with self.assertRaises(spec.TaskError):
+            data.restore(self.path)
+        self.assertFalse((self.path / "environment/workspace").exists())
+        self.assertEqual(list((self.path / "environment").glob("*.partial")), [])
 
 
 class Coverage(unittest.TestCase):

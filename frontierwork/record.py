@@ -5,15 +5,18 @@ import json
 from pathlib import Path
 
 from . import image, replay, spec
+from .data import parts_of
 
 
 def content_hash(task_dir: Path) -> str:
     task_dir = Path(task_dir)
+    external = tuple(f"{part}/" for part in parts_of(task_dir))
     found = {}
     for path in task_dir.rglob("*"):
         rel = path.relative_to(task_dir)
         if not path.is_file() or rel.parts == (spec.RECORD,) \
-                or any(part in spec.IGNORED_NAMES for part in rel.parts):
+                or any(part in spec.IGNORED_NAMES for part in rel.parts) \
+                or rel.as_posix().startswith(external):
             continue
         found[rel.as_posix()] = path
     digest = hashlib.sha256()

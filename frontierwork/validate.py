@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from . import packages, rules, spec, sync, text
+from . import data, packages, rules, spec, sync, text
 
 PLACEHOLDER_RE = re.compile(r"__[A-Z][A-Za-z_]*__")
 GRADER_WORDS_RE = re.compile(
@@ -36,9 +36,16 @@ def _own_comments(path: Path, origins: list) -> list:
     return [n for n in text.comments(path) if rows[n - 1].strip() not in known]
 
 
-def _submission_ok(path: Path) -> bool:
+def _listed(task) -> set:
+    try:
+        return set(data.parts_of(task.path))
+    except spec.TaskError:
+        return set()
+
+
+def _submission_ok(path: Path, listed: bool = False) -> bool:
     remove = path / "remove.txt"
-    return bool(_tree_files(path / "files")) or (remove.is_file() and text.read(remove).strip() != "")
+    return listed or bool(_tree_files(path / "files")) or (remove.is_file() and text.read(remove).strip() != "")
 
 
 def _check_config(task, r):
@@ -89,7 +96,7 @@ def _check_config(task, r):
 
 def _check_environment(task, r):
     env = task.path / "environment"
-    if not _tree_files(env / "workspace"):
+    if "environment/workspace" not in _listed(task) and not _tree_files(env / "workspace"):
         r.add("env-workspace", env / "workspace")
     if (task.path / "tests" / "Dockerfile").exists():
         r.add("env-no-tests-image", task.path / "tests" / "Dockerfile")
@@ -109,7 +116,7 @@ def _check_request(task, r):
         r.add("request-message-grading", instruction, found.group(0))
     if len(NUMBERED_RE.findall(message)) >= 3:
         r.add("request-message-procedure", instruction)
-    if not _submission_ok(task.path / "solution"):
+    if not _submission_ok(task.path / "solution", "solution/files" in _listed(task)):
         r.add("request-reference", task.path / "solution")
 
 
@@ -131,6 +138,7 @@ def _check_constraints(task, r):
         r.add("constraint-file", path)
         return
     seen = set()
+    unpacked = "environment/workspace" in _listed(task) and not (task.path / "environment" / "workspace").is_dir()
     for c in task.constraints:
         cid = c.get("id")
         if not isinstance(cid, str) or not spec.ID_RE.match(cid):
@@ -147,7 +155,7 @@ def _check_constraints(task, r):
             if not str(c.get(key, "")).strip():
                 r.add("constraint-text", path, f"{cid}: {key} is empty")
         workspace = task.path / "environment" / "workspace"
-        hidden = [name for name in HIDDEN_RE.findall(str(c.get("evidence", "")))
+        hidden = [] if unpacked else [name for name in HIDDEN_RE.findall(str(c.get("evidence", "")))
                   if not (workspace / name).exists()]
         if hidden:
             r.add("constraint-evidence-visible", path, f"{cid}: evidence names {hidden[0]}/")
@@ -179,7 +187,7 @@ def _check_control(task, control, r):
         r.add("control-base", expect, f"base is {control.base!r}")
     if not control.note.strip():
         r.add("control-note", expect)
-    if not _submission_ok(cdir):
+    if not _submission_ok(cdir, f"controls/{control.name}/files" in _listed(task)):
         r.add("control-submission", cdir, "nothing is submitted")
     known = {c.get("id") for c in task.constraints}
     for cid in control.fails:
@@ -280,6 +288,29 @@ def _check_hooks(task, r):
             r.add("config-agent-user", task.path / "task.toml", f"user is {user!r}")
 
 
+def _check_data(task, r):
+    manifest, ignore = task.path / spec.DATA, task.path / spec.DATA_IGNORE
+    try:
+        recorded = data.manifest(task.path)
+    except spec.TaskError as exc:
+        r.add("data-manifest", manifest, str(exc))
+        return
+    if recorded is None:
+        if ignore.is_file():
+            r.add("data-ignore", ignore, f"there is no {spec.DATA}")
+        return
+    parts = recorded["parts"]
+    for rel, entry in sorted(parts.items()):
+        directory = task.path / rel
+        if directory.is_dir() and data.tree_hash(directory) != entry["sha256"]:
+            r.add("data-current", manifest, f"{rel} differs from the manifest")
+    for rel in data.part_names(task.path):
+        if rel not in parts:
+            r.add("data-current", manifest, f"{rel} is not listed")
+    if not ignore.is_file() or ignore.read_text(encoding="utf-8") != data.ignore_text(parts):
+        r.add("data-ignore", ignore)
+
+
 def validate(task_dir: Path, base: Path | None = None) -> rules.Report:
     task_dir = Path(task_dir).resolve()
     report = rules.Report(base or task_dir.parent, task_dir.name)
@@ -289,6 +320,6 @@ def validate(task_dir: Path, base: Path | None = None) -> rules.Report:
         report.add("layout-readable", None, str(exc))
         return report
     for check in (_check_config, _check_environment, _check_hooks, _check_request, _check_constraints,
-                  _check_controls, _check_layout):
+                  _check_controls, _check_layout, _check_data):
         check(task, report)
     return report

@@ -265,7 +265,8 @@ class Agents(Scratch):
 
     def test_the_agents_of_this_repository_load(self):
         sources = agents.load()
-        self.assertEqual(sorted(sources), ["claude-code", "codex"])
+        self.assertEqual(sorted(sources), ["antigravity-cli", "claude-code", "codex"])
+        self.assertEqual(list(sources["antigravity-cli"].platforms[self.PLATFORM]), ["agy"])
         self.assertEqual(list(sources["codex"].platforms[self.PLATFORM]), ["codex", "codex-code-mode-host"])
         for source in sources.values():
             self.assertTrue(agents.VERSION_RE.fullmatch(source.version))
