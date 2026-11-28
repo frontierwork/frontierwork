@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import agents, packages, rules, spec, sync, text
+from . import agents, data, packages, rules, spec, sync, text
 
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
@@ -158,8 +158,28 @@ def _names_path(token: str, firsts: set) -> bool:
     return parts[0] in firsts and (token.endswith("/") or "." in parts[-1])
 
 
+def _external_parts(base: Path) -> tuple:
+    try:
+        return tuple(data.parts_of(base))
+    except spec.TaskError:
+        return ()
+
+
+def _tracked_exists(roots: list, external: dict, token: str) -> bool:
+    if any(part in spec.IGNORED_NAMES for part in Path(token).parts):
+        return False
+    rel = token.rstrip("/")
+    for base in roots:
+        if any(rel == part or rel.startswith(part + "/") for part in external.get(base, ())):
+            continue
+        if (base / token).exists():
+            return True
+    return False
+
+
 def check_references(report, root: Path, commands) -> None:
     roots = _path_roots(root)
+    external = {base: _external_parts(base) for base in roots[2:]}
     firsts = set(ENTRIES)
     if roots[1].is_dir():
         firsts.update(p.name for p in roots[1].iterdir())
@@ -175,7 +195,7 @@ def check_references(report, root: Path, commands) -> None:
         for token in sorted(set(INLINE_RE.findall(FENCE_RE.sub("", source)))):
             if RULE_RE.match(token) and token not in rules.RULES and token not in skills:
                 report.add("repo-doc-rules", path, token)
-            if _names_path(token, firsts) and not any((base / token).exists() for base in roots):
+            if _names_path(token, firsts) and not _tracked_exists(roots, external, token):
                 report.add("repo-doc-paths", path, token)
 
 

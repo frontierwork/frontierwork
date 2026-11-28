@@ -45,7 +45,7 @@ Concrete failure modes actually encountered and fixed while hardening `tasks/sli
 - **General fix**: Provide every deployment env var the workspace's own scripts expect, and verify no solution relies on undocumented grader paths.
 
 ### B2. Self-contradictory hardware or OS stubs under `set -euo pipefail`
-- **What went wrong**: `tests/data/launch_plan.py` reported 8×80GB GPUs in `nvidia-smi -L` but returned a 2-GPU `SYS` matrix (no NVLink) for `nvidia-smi topo -m`. A clean, independent submission using `set -euo pipefail` and the workspace's standard `nvidia-smi topo -m | grep -o 'NV[0-9]*' | wc -l` aborted at entry (3/20) when its true score was 18/20.
+- **What went wrong**: `launch_plan.py` (under `tests/data/`) reported 8×80GB GPUs in `nvidia-smi -L` but returned a 2-GPU `SYS` matrix (no NVLink) for `nvidia-smi topo -m`. A clean, independent submission using `set -euo pipefail` and the workspace's standard `nvidia-smi topo -m | grep -o 'NV[0-9]*' | wc -l` aborted at entry (3/20) when its true score was 18/20.
 - **How to catch**: Audit every stubbed CLI (`nvidia-smi`, `ray`, `ps`, `/proc`) for cross-subcommand consistency and test common workspace shell idioms under `set -euo pipefail`.
 - **General fix**: Make stubbed hardware/OS views mutually consistent across all supported subcommands.
 
@@ -60,7 +60,7 @@ Concrete failure modes actually encountered and fixed while hardening `tasks/sli
 - **General fix**: Fix protocol-breaking bugs in workspace-shipped utilities before freezing the task, or ensure the task genuinely intends debugging that file (with visible evidence).
 
 ### B5. Non-picklable exceptions raised by test stubs across worker processes
-- **What went wrong**: `tests/data/fw_capture.py` let `urllib.error.HTTPError` propagate out of a mocked desktop client during fault-injection tests. Because `HTTPError` holds an open `BufferedReader`, Ray crashed with `TypeError: cannot pickle 'BufferedReader' instances`, turning a fault-recovery check into a framework crash.
+- **What went wrong**: `fw_capture.py` (under `tests/data/`) let `urllib.error.HTTPError` propagate out of a mocked desktop client during fault-injection tests. Because `HTTPError` holds an open `BufferedReader`, Ray crashed with `TypeError: cannot pickle 'BufferedReader' instances`, turning a fault-recovery check into a framework crash.
 - **How to catch**: Test fault-injection paths through Ray, `multiprocessing`, or RPC boundaries and assert exceptions survive `pickle.dumps`.
 - **General fix**: Convert transport errors in stubs to plain, picklable `RuntimeError` messages with status and text only.
 
@@ -143,6 +143,6 @@ Concrete failure modes actually encountered and fixed while hardening `tasks/sli
 - **General fix**: Never hand-edit `expect.toml` to hide a grader regression. Audit every differing control against its code and receipts, report the exact table to the owner for approval, sync `README.md`, and re-run full `admit --docker` so `admission.json` reflects the live replay.
 
 ### E3. Bytecode leaks & orphan external data directories
-- **What went wrong**: Running host unit tests without `python3 -B` left `tests/__pycache__/` inside the task directory (tripping `layout-no-bytecode`), and `python3 -m frontierwork save` did not prune 5 deleted old control directories from the external data store before dataset upload.
+- **What went wrong**: Running host unit tests without `python3 -B` left `__pycache__/` inside the task's `tests/` directory (tripping `layout-no-bytecode`), and `python3 -m frontierwork save` did not prune 5 deleted old control directories from the external data store before dataset upload.
 - **How to catch**: Always run `python3 -B`, check `find tasks/<task-id> -name '__pycache__' -o -name '*.pyc'`, and diff external store directories against the keys of `data.json` before uploading.
 - **General fix**: Verify `python3 -B -m frontierwork validate`, `harbor lint`, and `python3 -B -m frontierwork check` on a clean tree with no bytecode and exact parity between `data.json` and the external store.

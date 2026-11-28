@@ -340,6 +340,20 @@ class RepoRules(Scratch):
         write(root / "frontierwork/token.txt", "hf_" + "A" * 24 + "\n")
         self.assertIn("repo-no-secrets", self.found(root))
 
+    def test_doc_paths_ignores_pycache_and_external_data(self):
+        root = self.root("doc-untracked")
+        write(root / "tests/__pycache__/x.pyc", "")
+        append(root / "README.md", "\nSee `tests/__pycache__/`.\n")
+        self.assertIn("repo-doc-paths", self.found(root))
+
+        root2 = self.root("doc-external")
+        task = root2 / "tasks/demo"
+        shutil.copytree(spec.REPO_ROOT / "examples/vibclean-hum", task)
+        write(task / "tests/data/fixture_only_in_hf.py", "X = 1\n")
+        data.write_manifest(task, data.describe(task))
+        append(root2 / "README.md", "\nSee `tests/data/fixture_only_in_hf.py`.\n")
+        self.assertIn("repo-doc-paths", self.found(root2))
+
 
 class AdmitRules(Scratch):
     def setUp(self):
