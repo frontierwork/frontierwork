@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -334,6 +335,11 @@ class RepoRules(Scratch):
         self.assertFalse(sync.sync_workflow(root))
         self.assertEqual(self.found(root), set())
 
+    def test_no_secrets_catches_hf_token(self):
+        root = self.root("hf-secret")
+        write(root / "frontierwork/token.txt", "hf_" + "A" * 24 + "\n")
+        self.assertIn("repo-no-secrets", self.found(root))
+
 
 class AdmitRules(Scratch):
     def setUp(self):
@@ -383,6 +389,20 @@ class AdmitRules(Scratch):
         report = replay.with_hooks(report, "ready.sh did not succeed (exit 97): ")
         self.assertIn("admit-hooks-replay", rule_ids(report["problems"]))
         self.assertFalse(report["admitted"])
+
+    def test_blocked_constraint_does_not_satisfy_never_fails(self):
+        def block_detrend(_task, results):
+            for row in results["constraints"]:
+                if row["id"] == "detrend-kept":
+                    row["status"] = "blocked"
+
+        report = self.report("no-detrend", block_detrend)
+        self.assertIn("admit-constraint-never-fails", rule_ids(report["problems"]))
+        self.assertFalse(report["admitted"])
+        record.write(self.path, record.build(self.path, "docker", "img", "linux/arm64", {**report, "admitted": True, "problems": []}))
+        checked = rules.Report(self.path.parent, self.path.name)
+        record.check(checked, self.path, "img")
+        self.assertIn("record-admitted", checked.ids())
 
     def test_grading_replay_catches_an_early_baseline(self):
         if shutil.which("docker") is None:
@@ -497,6 +517,58 @@ class DataRules(Scratch):
         self.assertEqual({rel: data.tree_hash(self.path / rel) for rel in kept}, kept)
         self.assertEqual(data.restore(self.path), [])
 
+    def test_restore_runtime_only_skips_solutions_and_controls(self):
+        data.save(self.path)
+        kept = self.remove()
+        restored = data.restore(self.path, runtime_only=True)
+        self.assertEqual(restored, ["environment/workspace", "tests/data"])
+        self.assertFalse((self.path / "solution/files").exists())
+        self.assertEqual({rel: data.tree_hash(self.path / rel) for rel in restored},
+                         {rel: kept[rel] for rel in restored})
+        full = data.restore(self.path)
+        self.assertIn("solution/files", full)
+        self.assertEqual({rel: data.tree_hash(self.path / rel) for rel in kept}, kept)
+
+    def test_save_removes_deleted_controls_from_archive(self):
+        data.save(self.path)
+        shutil.rmtree(self.path / "controls/stub-zeros")
+        data.save(self.path)
+        cached = json.loads((data.cache_dir_for(self.path.name) / data.ARCHIVE_MANIFEST).read_text(encoding="utf-8"))
+        self.assertNotIn("controls/stub-zeros/files", cached["parts"])
+        extracted = self.tmp / "unpacked"
+        data.extract_archive(data.cache_dir_for(self.path.name) / data.ADMIT_ARCHIVE, extracted)
+        self.assertFalse((extracted / "controls/stub-zeros").exists())
+
+    def test_restore_fetches_from_remote_when_cache_missing(self):
+        data.save(self.path)
+        cache_dir = data.cache_dir_for(self.path.name)
+        blobs = {p.name: p.read_bytes() for p in cache_dir.iterdir() if p.is_file()}
+        shutil.rmtree(cache_dir)
+        kept = self.remove()
+        opened = []
+
+        def opener(url, _token=""):
+            opened.append(url)
+            name = url.rsplit("/", 1)[1]
+            if name not in blobs:
+                raise OSError("missing")
+            return io.BytesIO(blobs[name])
+
+        restored = data.restore(self.path, runtime_only=True, opener=opener)
+        self.assertEqual(restored, ["environment/workspace", "tests/data"])
+        self.assertTrue(any(u.endswith(f"/resolve/main/{self.path.name}/{data.RUNTIME_ARCHIVE}") for u in opened))
+        self.assertFalse(any(u.endswith(data.ADMIT_ARCHIVE) for u in opened))
+        self.assertTrue((cache_dir / data.RUNTIME_ARCHIVE).is_file())
+        self.assertFalse((cache_dir / data.ADMIT_ARCHIVE).is_file())
+
+        opened.clear()
+        for rel in restored:
+            shutil.rmtree(self.path / rel)
+        restored_pr = data.restore(self.path, revision="refs/pr/7", opener=opener)
+        self.assertEqual(sorted(restored_pr), sorted(kept))
+        self.assertTrue(any(u.endswith(f"/resolve/refs/pr/7/{self.path.name}/{data.ADMIT_ARCHIVE}") for u in opened))
+        self.assertFalse((cache_dir / data.ADMIT_ARCHIVE).is_file())
+
     def test_restore_refuses_a_directory_that_differs(self):
         data.save(self.path)
         write(self.path / "environment/workspace/notes.txt", "x\n")
@@ -506,7 +578,8 @@ class DataRules(Scratch):
     def test_restore_refuses_a_tampered_copy(self):
         data.save(self.path)
         self.remove()
-        write(data.stored_path(self.path.name, "environment/workspace") / "tampered.txt", "x\n")
+        arc = data.cache_dir_for(self.path.name) / data.RUNTIME_ARCHIVE
+        arc.write_bytes(arc.read_bytes() + b"tampered")
         with self.assertRaises(spec.TaskError):
             data.restore(self.path)
         self.assertFalse((self.path / "environment/workspace").exists())

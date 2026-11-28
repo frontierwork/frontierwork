@@ -21,6 +21,8 @@ steps below.
 ## Workflow
 
 1. **Run the machine checks yourself.** Do not rely on the author's output.
+   When the task has `data.json`, restore its candidate payload from the paired
+   Hugging Face PR first (`python3 -m frontierwork restore tasks/<task-id> --rev refs/pr/<N>`).
 
    ```bash
    python3 -m frontierwork check

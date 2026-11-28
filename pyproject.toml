@@ -1,7 +1,7 @@
 [project]
 name = "frontierwork"
 version = "0.1.0"
-description = "Tooling for the FrontierWork benchmark: create, sync, validate, admit, export and check tasks."
+description = "Tooling for the FrontierWork benchmark: scaffold, validate, admit, restore, run and check tasks."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

@@ -80,7 +80,13 @@ def _recorded(task: spec.Task, data: dict):
         return {
             "reward": {"reward": row["reward"]},
             "constraints": [
-                {"id": c["id"], "passed": c["passed"], "measured": c["detail"], "error": c["detail"]}
+                {
+                    "id": c["id"],
+                    "passed": c["passed"],
+                    "status": c.get("status", "passed" if c["passed"] else "failed"),
+                    "measured": c["detail"],
+                    "error": c["detail"],
+                }
                 for c in row["constraints"]
             ],
         }

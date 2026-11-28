@@ -39,6 +39,8 @@ tasks/<task-id>/
 ├── instruction.md                the message as it was sent
 ├── README.md                     reviewer card (five fixed headings; sync writes its two tables)
 ├── admission.json                written by admit --docker; committed
+├── data.json                     optional: sha256 manifest written by `save` when payloads live on HF
+├── .gitignore                    generated with `data.json` to ignore external payload directories
 ├── environment/
 │   ├── Dockerfile                generated: the shared image plus workspace/
 │   ├── .dockerignore             generated
@@ -77,9 +79,9 @@ do not invent it.
 5. **The finished work**: the contributor's own result, one different route
    that would also have been accepted, and the wrong results they know are
    tempting.
-6. **Provenance**: whose work it was (role, not name), the hours it took, the
-   terms under which it may be distributed, and what was changed to make it
-   releasable.
+6. **Provenance**: whose work it was (role, not name), its difficulty tier
+   (`hours`, `days` or `weeks`), the terms under which it may be distributed,
+   and what was changed to make it releasable.
 
 ## Decisions you make
 
@@ -135,9 +137,13 @@ Run every command from the repository root.
     threshold only when it was wrong, and take that to the contributor: never
     loosen a constraint so the reference passes, never tighten one so a control
     fails.
-11. Run `python3 -m frontierwork check`. It reports 0 errors when the
+11. If the task holds heavy workspaces, binary assets or many control files,
+    run `python3 -m frontierwork save tasks/<task-id>` to pack `.tar.zst`
+    bundles under `cache/data/` and write `data.json` and `.gitignore`, then
+    open the paired Hugging Face Pull Request following `../sync-data/SKILL.md`.
+12. Run `python3 -m frontierwork check`. It reports 0 errors when the
     `admission.json` written in step 10 matches the files as they are now.
-12. Read `harbor.md` and run the Harbor checks listed there.
+13. Read `harbor.md` and run the Harbor checks listed there.
 
 ## Before you report
 

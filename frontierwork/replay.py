@@ -71,6 +71,10 @@ def _failing(result: dict) -> list:
     return sorted(c["id"] for c in result["constraints"] if not c["passed"])
 
 
+def _root_failing(result: dict) -> list:
+    return sorted(c["id"] for c in result["constraints"] if not c["passed"] and c.get("status") != "blocked")
+
+
 def judge(task: spec.Task, run: Run, result: dict) -> list:
     problems = []
 
@@ -101,13 +105,13 @@ def judge(task: spec.Task, run: Run, result: dict) -> list:
 
 
 def _row(result: dict) -> dict:
-    return {
-        "reward": result["reward"]["reward"],
-        "constraints": [
-            {"id": c["id"], "passed": c["passed"], "detail": c["measured"] if c["passed"] else c["error"]}
-            for c in result["constraints"]
-        ],
-    }
+    rows = []
+    for c in result["constraints"]:
+        item = {"id": c["id"], "passed": c["passed"], "detail": c["measured"] if c["passed"] else c["error"]}
+        if c.get("status") == "blocked":
+            item["status"] = "blocked"
+        rows.append(item)
+    return {"reward": result["reward"]["reward"], "constraints": rows}
 
 
 def admit_results(task: spec.Task, result_of) -> dict:
@@ -122,7 +126,7 @@ def admit_results(task: spec.Task, result_of) -> dict:
             report["problems"].append(finding("admit-replay-failed", run.name, str(exc)))
             incomplete = True
             continue
-        ever_failed.update(_failing(result))
+        ever_failed.update(_root_failing(result))
         report["runs"].append({"run": run.name, "kind": run.kind, **_row(result)})
         report["problems"].extend(judge(task, run, result))
     for c in ([] if incomplete else task.constraints):

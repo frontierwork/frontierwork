@@ -42,6 +42,7 @@ DOCUMENTS = (
     "skills/review-grader/pitfalls.md",
     "skills/review-task/SKILL.md",
     "skills/run-tasks/SKILL.md",
+    "skills/sync-data/SKILL.md",
     "skills/taste-task/SKILL.md",
 )
 STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "skills/package-task/scaffold/tests/grade.py")
@@ -55,7 +56,8 @@ COMMAND_RE = re.compile(r"-m frontierwork ([a-z][a-z-]*)")
 RULE_RE = re.compile(r"^(%s)-[a-z0-9-]+$" % "|".join(sorted({i.split("-")[0] for i in rules.RULES})))
 SECRET_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}"
-    r"|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b|/Users/[A-Za-z0-9._-]+/"
+    r"|\bhf_[A-Za-z0-9]{20,}\b|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|\bAIza[0-9A-Za-z_-]{35}\b|/Users/[A-Za-z0-9._-]+/"
 )
 
 

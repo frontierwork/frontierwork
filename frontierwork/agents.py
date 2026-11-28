@@ -22,6 +22,7 @@ TIMEOUT = 20
 VERSION = "{version}"
 VERSION_RE = re.compile(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.])")
 ENVIRONMENT = ("-e", "--env")
+PATHS = ("-p", "--path")
 MOUNTS = ("--mounts", "--mounts-json")
 KWARG = ("--ak", "--agent-kwarg")
 ASKED = "version="
@@ -196,6 +197,20 @@ def _environment(arguments: list) -> str:
         if name in ENVIRONMENT:
             return value if equals else "".join(arguments[index + 1:index + 2])
     return "docker"
+
+
+def task_paths(arguments: list) -> list:
+    found, index = [], 0
+    while index < len(arguments):
+        name, equals, value = arguments[index].partition("=")
+        if name in PATHS:
+            raw = value if equals else "".join(arguments[index + 1:index + 2])
+            if raw:
+                found.append(raw)
+            index += 1 if equals else 2
+        else:
+            index += 1
+    return found
 
 
 def _mounts(arguments: list) -> tuple:

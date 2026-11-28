@@ -406,6 +406,12 @@ class Agents(Scratch):
                 agents.load(self.tmp)
             self.source()
 
+    def test_task_paths_extracts_harbor_path_arguments(self):
+        self.assertEqual(
+            agents.task_paths(["-p", "tasks", "--path=examples/vibclean-hum", "-m", "gpt"]),
+            ["tasks", "examples/vibclean-hum"],
+        )
+
 
 class Record(TaskCopy):
     def test_the_hash_covers_task_files_only(self):
