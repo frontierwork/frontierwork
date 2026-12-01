@@ -109,10 +109,21 @@ def normalize_usage(usage=None, provider='canonical'):
                    output_tokens=u.get('output_tokens'),
                    cache_write_5m_tokens=_nested(u, 'cache_creation', 'ephemeral_5m_input_tokens'),
                    cache_write_1h_tokens=_nested(u, 'cache_creation', 'ephemeral_1h_input_tokens'))
+    elif provider == 'gemini':
+        prompt = u.get('prompt_token_count', u.get('promptTokenCount'))
+        cached = u.get('cached_content_token_count', u.get('cachedContentTokenCount'))
+        candidates = number(u.get('candidates_token_count', u.get('candidatesTokenCount')), integer=True)
+        thoughts = number(u.get('thoughts_token_count', u.get('thoughtsTokenCount')), integer=True)
+        output_tokens = candidates + (thoughts or 0) if candidates is not None else thoughts
+        out.update(input_tokens=prompt,
+                   cache_read_tokens=cached if cached is not None else (0 if u else None),
+                   cache_write_tokens=0 if u else None,
+                   output_tokens=output_tokens,
+                   reasoning_tokens=thoughts)
     elif provider == 'canonical':
         out.update({k: u.get(k) for k in TOKEN_FIELDS})
     else:
-        raise ValueError('Unknown usage provider; use canonical, openai or anthropic')
+        raise ValueError('Unknown usage provider; use canonical, openai, anthropic or gemini')
     out = {k: number(v, integer=True) for k, v in out.items()}
     inp, read, write, output, reasoning = (out[k] for k in TOKEN_FIELDS[:5])
     if inp is not None and (read or 0) + (write or 0) > inp:
@@ -227,15 +238,16 @@ class EventStore:
 
     def _read(self):
         data = self.path.read_bytes() if self.path.exists() else b''
+        lines = data.splitlines(keepends=True)
         rows, issues = [], []
-        for index, line in enumerate(data.splitlines(keepends=True)):
+        for index, line in enumerate(lines):
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict) or 'event' not in row:
                     raise ValueError('Invalid event envelope')
                 rows.append(row)
             except (ValueError, UnicodeDecodeError):
-                if not line.endswith(b'\n') and index == len(data.splitlines(keepends=True)) - 1:
+                if not line.endswith(b'\n') and index == len(lines) - 1:
                     issues.append('ignored_torn_final_event')
                 else:
                     raise ValueError(f'Corrupt event at line {index + 1}: {self.path}')
@@ -263,7 +275,10 @@ class EventStore:
             lines = lines[1:]
         for line in reversed(lines):
             try:
-                return json.loads(line)
+                row = json.loads(line)
+                if not isinstance(row, dict) or 'event' not in row:
+                    raise ValueError('Invalid event envelope')
+                return row
             except (ValueError, UnicodeDecodeError):
                 if line.endswith(b'\n'):
                     raise ValueError('Corrupt completed event')
@@ -277,7 +292,9 @@ class EventStore:
             cut = data.rfind(b'\n') + 1
             tail = data[cut:]
             try:
-                json.loads(tail)
+                parsed = json.loads(tail)
+                if not isinstance(parsed, dict) or 'event' not in parsed:
+                    raise ValueError('Invalid event envelope')
             except (ValueError, UnicodeDecodeError):
                 recovery = self.directory / ('torn-event-' + uuid.uuid4().hex + '.bin')
                 with recovery.open('xb') as stream:
@@ -416,7 +433,7 @@ class Span:
 
 
 class RunLogger:
-    def __init__(self, directory, *, task=None, model=None, agent=None, prices=None, metadata=None, resume=False):
+    def __init__(self, directory, *, task=None, model=None, agent=None, kind=None, prices=None, metadata=None, resume=False):
         self.store = EventStore(directory)
         self.prices = validate_prices(prices)
         with self.store.locked():
@@ -428,8 +445,13 @@ class RunLogger:
                     raise ValueError('Run is already finalized')
                 self.prices = rows[0].get('pricing')
             else:
-                self.store._append('run.start', {'run_id': str(uuid.uuid4()), 'pricing': prices,
-                    'metadata': {**(metadata or {}), 'task': task, 'model': model, 'agent': agent, 'kind': 'model'}})
+                meta = {'kind': 'model', **(metadata or {})}
+                if kind is not None:
+                    meta['kind'] = kind
+                for key, value in (('task', task), ('model', model), ('agent', agent)):
+                    if value is not None or key not in meta:
+                        meta[key] = value
+                self.store._append('run.start', {'run_id': str(uuid.uuid4()), 'pricing': self.prices, 'metadata': meta})
 
     @classmethod
     def attach(cls, directory):
@@ -544,7 +566,7 @@ def export_report(paths, output, *, include_controls=False):
     records = {}
     for value in paths:
         root = Path(value)
-        directories = [root] if (root / 'events.jsonl').exists() else [p.parent for p in root.glob('*/events.jsonl')]
+        directories = [root] if (root / 'events.jsonl').is_file() else sorted(p.parent for p in root.rglob('events.jsonl'))
         for directory in directories:
             row = EventStore(directory).snapshot()
             old = records.get(row['run_id'])
