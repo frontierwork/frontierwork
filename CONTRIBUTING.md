@@ -39,8 +39,10 @@ and environment feasibility first.
 ## Track B: zero-engineering handoff
 
 After your proposal is approved, a paired Core Contributor contacts you via the
-email or handle you submitted in the form (stored privately, never published on
-GitHub). You only need to share four items via a private folder link:
+email or handle you submitted in the form (proposals and author profiles are
+published as GitHub Issues for community review; optional Supporting Files links
+remain private to maintainers). You only need to share four items via a private
+folder link:
 
 1. The desensitized starting project archive (credentials, personal data,
    internal hosts and unlicensed data removed).

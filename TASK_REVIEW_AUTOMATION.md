@@ -107,7 +107,7 @@ For adversarial red-team audits, use `rubrics/cheat-trial.md` and `rubrics/cheat
 
 ## 6. Track B Domain Expert Outreach Template
 
-Track B experts typically do not watch GitHub notifications. After `/approve`, retrieve the expert's email or Discord handle from the private Google Sheet and reach out directly using this template:
+Track B experts typically do not watch GitHub notifications. After `/approve`, contact the expert via the email or Discord handle listed on the proposal Issue (or intake sheet) using this template:
 
 ```text
 Subject: [FrontierWork] Proposal Approved — Track B Co-Creation Kickoff (#<ISSUE_NUMBER>)
