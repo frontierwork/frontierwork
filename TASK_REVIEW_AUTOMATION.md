@@ -23,20 +23,20 @@ Run once against `frontierwork/frontierwork` (via GitHub API or `gh` CLI):
 
 ```bash
 for spec in \
-  "task-proposal:1D76DB:New task proposal from intake form" \
-  "track-a:0E8A16:Independent engineering contribution" \
-  "track-b:5319E7:Domain expert co-creation" \
-  "proposal:accepted:0E8A16:Proposal approved for implementation" \
-  "proposal:revise:FBCA04:Proposal needs clarification or revision" \
-  "proposal:closed:CFD3D7:Proposal declined or withdrawn" \
-  "new task:0052CC:Pull request adding a new benchmark task" \
-  "task fix:D93F0B:Pull request fixing an existing task" \
-  "tooling/ci:BFD4F2:Harness, image, docs, or CI change" \
-  "waiting on reviewer:FBCA04:Awaiting maintainer review" \
-  "waiting on author:E99695:Awaiting contributor updates or fixes" \
-  "ready:0E8A16:Approved by maintainer and ready to merge"
+  "task-proposal|1D76DB|New task proposal from intake form" \
+  "track-a|0E8A16|Independent engineering contribution" \
+  "track-b|5319E7|Domain expert co-creation" \
+  "proposal:accepted|0E8A16|Proposal approved for implementation" \
+  "proposal:revise|FBCA04|Proposal needs clarification or revision" \
+  "proposal:closed|CFD3D7|Proposal declined or withdrawn" \
+  "new task|0052CC|Pull request adding a new benchmark task" \
+  "task fix|D93F0B|Pull request fixing an existing task" \
+  "tooling/ci|BFD4F2|Harness, image, docs, or CI change" \
+  "waiting on reviewer|FBCA04|Awaiting maintainer review" \
+  "waiting on author|E99695|Awaiting contributor updates or fixes" \
+  "ready|0E8A16|Approved by maintainer and ready to merge"
 do
-  IFS=: read -r name color desc <<< "$spec"
+  IFS='|' read -r name color desc <<< "$spec"
   gh label create "$name" --repo frontierwork/frontierwork --color "$color" --description "$desc" --force
 done
 ```
