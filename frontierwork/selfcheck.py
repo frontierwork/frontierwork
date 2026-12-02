@@ -5,14 +5,16 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from . import agents, data, packages, rules, spec, sync, text
 
 ENTRIES = (
-    ".git", ".github", ".gitignore", ".claude", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
-    "README.md", "README_zh.md", "doc", "examples", "frontierwork", "images", "pyproject.toml",
-    "skills", "tasks", "tests",
+    ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
+    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "README_zh.md", "SECURITY.md",
+    "TASK_REVIEW_AUTOMATION.md", "doc", "examples", "frontierwork", "images",
+    "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
 IGNORE = ".gitignore"
@@ -24,12 +26,17 @@ DOCUMENTS = (
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
+    "SECURITY.md",
+    "TASK_REVIEW_AUTOMATION.md",
+    ".gemini/styleguide.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "doc/positioning.md",
     "doc/admission-sheet.md",
     "doc/contribution-guide.md",
     "doc/ale-trajectory-analysis.md",
     "images/README.md",
+    "rubrics/task-proposal.md",
+    "rubrics/cheat-trial.md",
     "tasks/README.md",
     "skills/package-task/SKILL.md",
     "skills/package-task/task-form.md",
@@ -45,9 +52,17 @@ DOCUMENTS = (
     "skills/sync-data/SKILL.md",
     "skills/taste-task/SKILL.md",
 )
-STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "skills/package-task/scaffold/tests/grade.py")
+STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "scripts/ci/*.py", "skills/package-task/scaffold/tests/grade.py")
 POINTER = "@AGENTS.md"
 WORKFLOWS = ".github/workflows"
+ALLOWED_WORKFLOWS = frozenset({
+    "check.yml",
+    "proposal-review.yml",
+    "task-pr-overview.yml",
+    "review-labels.yml",
+    "pr-rubric-review.yml",
+    "canary.yml",
+})
 
 FENCE_RE = re.compile(r"^(```|~~~).*?^\1[ \t]*$", re.M | re.S)
 INLINE_RE = re.compile(r"`([^`\n]+)`")
@@ -216,10 +231,38 @@ def check_packages(report, root: Path) -> None:
 def check_ci(report, root: Path) -> None:
     wanted = root / sync.WORKFLOW
     for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
-        if path != wanted:
-            report.add("repo-ci-check", path, "no other workflow may exist")
+        if path.name not in ALLOWED_WORKFLOWS:
+            report.add("repo-ci-check", path, "workflow not in allowlist")
     if not wanted.is_file() or text.read(wanted) != sync.WORKFLOW_TEXT:
         report.add("repo-ci-check", wanted, "differs from what `sync` writes")
+
+
+def check_rubrics(report, root: Path) -> None:
+    rubrics_dir = root / "rubrics"
+    if not rubrics_dir.is_dir():
+        return
+    for path in sorted(rubrics_dir.glob("*.toml")):
+        try:
+            parsed = tomllib.loads(text.read(path))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            report.add("repo-rubrics-valid", path, str(exc))
+            continue
+        criteria = parsed.get("criteria")
+        if not isinstance(criteria, list) or not criteria:
+            report.add("repo-rubrics-valid", path, "missing non-empty [[criteria]]")
+            continue
+        seen = set()
+        for item in criteria:
+            if not isinstance(item, dict):
+                report.add("repo-rubrics-valid", path, "criterion is not a table")
+                break
+            name = str(item.get("name") or "").strip()
+            desc = str(item.get("description") or "").strip()
+            guidance = str(item.get("guidance") or "").strip()
+            if not name or not desc or not guidance or name in seen:
+                report.add("repo-rubrics-valid", path, f"invalid or duplicate criterion {name!r}")
+                break
+            seen.add(name)
 
 
 def check_secrets(report, root: Path) -> None:
@@ -241,6 +284,6 @@ def check_tests(report, root: Path) -> None:
 
 def check(report, root: Path, commands) -> None:
     for run in (check_comments, check_stdlib, check_documents, check_entries, check_ignored, check_pointer,
-                check_packages, agents.check, check_ci, check_secrets):
+                check_packages, agents.check, check_ci, check_rubrics, check_secrets):
         run(report, root)
     check_references(report, root, commands)

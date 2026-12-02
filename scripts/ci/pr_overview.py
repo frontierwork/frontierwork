@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sys
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from common import USER_AGENT, gh_api, strip_markdown_quotes, upsert_sticky_comment
+
+OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
+HF_ENDPOINT = "https://huggingface.co"
+DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
+TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+ISSUE_REF_RE = re.compile(r"(?:https://github\.com/[^/\s]+/[^/\s]+/issues/|#)(\d+)\b")
+HF_PR_RE = re.compile(r"\b(refs/pr/\d+)\b")
+HF_REPO_RE = re.compile(r"(?:--repo\s+|dataset[^:\n]*:\s*`?|https://huggingface\.co/datasets/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+
+
+def _fetch_file(repo: str, path: str, ref: str, token: str) -> str | None:
+    encoded = urllib.parse.quote(path, safe="/")
+    code, data = gh_api(f"repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(ref)}", token)
+    if code != 200 or not isinstance(data, dict):
+        return None
+    content = data.get("content")
+    if not isinstance(content, str):
+        return None
+    try:
+        return base64.b64decode(content).decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def _list_pr_files(repo: str, pr_number: int, token: str) -> list[dict]:
+    found: list[dict] = []
+    page = 1
+    while page <= 10:
+        code, items = gh_api(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
+        if code != 200 or not isinstance(items, list) or not items:
+            break
+        found.extend(x for x in items if isinstance(x, dict))
+        if len(items) < 100:
+            break
+        page += 1
+    return found
+
+
+def classify_pr(files: list[dict]) -> tuple[list[str], str, list[str]]:
+    task_ids: set[str] = set()
+    non_task = False
+    added_task_toml: set[str] = set()
+    for item in files:
+        filename = str(item.get("filename") or "")
+        status = str(item.get("status") or "")
+        match = TASK_PATH_RE.match(filename)
+        if match:
+            tid = match.group(1)
+            task_ids.add(tid)
+            if filename == f"tasks/{tid}/task.toml" and status == "added":
+                added_task_toml.add(tid)
+        else:
+            non_task = True
+    sorted_tasks = sorted(task_ids)
+    if not sorted_tasks:
+        return [], "tooling/ci", ["tooling/ci"]
+    if added_task_toml:
+        labels = ["new task"]
+        if non_task:
+            labels.append("tooling/ci")
+        return sorted_tasks, "new task", labels
+    labels = ["task fix"]
+    if non_task:
+        labels.append("tooling/ci")
+    return sorted_tasks, "task fix", labels
+
+
+def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> str:
+    cleaned = strip_markdown_quotes(pr_body or "")
+    nums: list[int] = []
+    for match in ISSUE_REF_RE.finditer(cleaned):
+        num = int(match.group(1))
+        if num not in nums:
+            nums.append(num)
+    if not nums:
+        if pr_kind == "new task":
+            return "⚠️ Missing `Proposal: #<issue>` reference in PR description"
+        return "— (not required for non-task PR)"
+    for num in nums[:5]:
+        code, issue = gh_api(f"repos/{repo}/issues/{num}", token)
+        if code != 200 or not isinstance(issue, dict) or issue.get("pull_request"):
+            continue
+        labels = {str(lbl.get("name", "")).lower() for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
+        if pr_kind == "new task":
+            if "proposal:accepted" in labels:
+                return f"✅ Approved proposal `#{num}` (`proposal:accepted`)"
+            if "task-proposal" in labels:
+                return f"⚠️ Linked proposal `#{num}` is not labeled `proposal:accepted` yet"
+        else:
+            return f"✅ Linked issue `#{num}`"
+    if pr_kind == "new task":
+        return "⚠️ Referenced issue(s) are not an approved `task-proposal` (`proposal:accepted`)"
+    return "—"
+
+
+def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
+    cleaned = strip_markdown_quotes(pr_body or "")
+    rev_match = HF_PR_RE.search(cleaned)
+    repo_match = HF_REPO_RE.search(cleaned)
+    hf_repo = DEFAULT_HF_REPO
+    hf_rev = "main"
+    if rev_match:
+        hf_rev = rev_match.group(1)
+    elif repo_match:
+        cand = repo_match.group(1).strip("`.,)")
+        if cand != "frontierwork/frontierwork" and not cand.startswith("<"):
+            hf_repo = cand
+
+    url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='/')}/{task_id}/manifest.json"
+    headers = {"User-Agent": USER_AGENT}
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    open_fn = opener if opener is not None else urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=20) as resp:
+            remote = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403) and not hf_token:
+            return f"⚪ Skipped (`{hf_repo}` @ `{hf_rev}` requires `HF_TOKEN`)"
+        return f"⚠️ Not found at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code}; verify `skills/sync-data/sync.py push` or share `.tar.zst` with reviewer)"
+    except Exception as exc:
+        return f"⚠️ Remote check skipped ({type(exc).__name__})"
+
+    local_parts = data_json.get("parts") or {}
+    remote_parts = remote.get("parts") if isinstance(remote, dict) else {}
+    if not isinstance(remote_parts, dict):
+        return f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}`"
+    mismatches = [
+        rel
+        for rel, entry in sorted(local_parts.items())
+        if (remote_parts.get(rel) or {}).get("sha256") != entry.get("sha256")
+    ]
+    if mismatches:
+        return f"❌ SHA-256 mismatch at `{hf_repo}` @ `{hf_rev}` for: {', '.join(mismatches[:4])}"
+    archives = remote.get("archives") if isinstance(remote, dict) else {}
+    rt_mb = ((archives or {}).get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+    ad_mb = ((archives or {}).get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+    return f"✅ Verified at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB, `admit` {ad_mb:.1f} MiB)"
+
+
+def render_overview_markdown(
+    *,
+    pr_kind: str,
+    head_sha: str,
+    proposal_status: str,
+    task_rows: list[dict],
+) -> str:
+    lines = [
+        OVERVIEW_MARKER,
+        "### FrontierWork PR Overview",
+        "",
+        f"**Kind**: `{pr_kind}` · **Commit**: `{head_sha[:7]}` · **Proposal**: {proposal_status}",
+        "",
+    ]
+    if not task_rows:
+        lines.append("No `tasks/<task-id>/` changes detected in this PR.")
+        return "\n".join(lines) + "\n"
+
+    for row in task_rows:
+        lines.extend([
+            f"#### Task: `tasks/{row['task_id']}`",
+            "",
+            "| Field | Value |",
+            "|---|---|",
+            f"| Field / Origin | `{row['field']}` / `{row['origin']}` |",
+            f"| Interface / Difficulty | `{row['interface']}` / `{row['difficulty']}` |",
+            f"| Release | `{row['release']}` |",
+            f"| Packages | {row['packages']} |",
+            f"| Constraints (`G / P / V`) | {row['constraints']} |",
+            f"| Admission Record | {row['admission']} |",
+            f"| External Data (`data.json`) | {row['data_status']} |",
+            "",
+        ])
+    lines.append("<sub>Maintainers can comment `/review` to run the Harbor implementation rubric audit.</sub>")
+    return "\n".join(lines).strip() + "\n"
+
+
+def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token: str, hf_token: str) -> dict:
+    row = {
+        "task_id": task_id,
+        "field": "—",
+        "origin": "—",
+        "interface": "—",
+        "difficulty": "—",
+        "release": "—",
+        "packages": "none",
+        "constraints": "—",
+        "admission": "⚠️ Missing `admission.json`",
+        "data_status": "⚠️ Missing `data.json` — run `python3 -m frontierwork save tasks/" + task_id + "` and open an HF PR via `skills/sync-data/sync.py push`",
+    }
+    toml_text = _fetch_file(repo, f"tasks/{task_id}/task.toml", head_sha, gh_token)
+    if toml_text:
+        try:
+            cfg = tomllib.loads(toml_text)
+            meta = cfg.get("metadata") or {}
+            row["field"] = str(meta.get("field") or "—")
+            row["origin"] = str(meta.get("origin") or "—")
+            row["interface"] = str(meta.get("interface") or "—")
+            row["difficulty"] = str(meta.get("difficulty") or "—")
+            row["release"] = str(meta.get("release") or "—")
+            pkgs = meta.get("packages") or []
+            row["packages"] = ", ".join(f"`{p}`" for p in pkgs) if pkgs else "none"
+        except Exception:
+            row["field"] = "⚠️ parse error"
+
+    constraints_text = _fetch_file(repo, f"tasks/{task_id}/tests/constraints.toml", head_sha, gh_token)
+    if constraints_text:
+        try:
+            cdata = tomllib.loads(constraints_text)
+            items = cdata.get("constraint") or []
+            g = sum(1 for c in items if c.get("group") == "goal")
+            p = sum(1 for c in items if c.get("group") == "preserve")
+            v = sum(1 for c in items if c.get("group") == "valid")
+            row["constraints"] = f"{len(items)} total (`{g}` goal / `{p}` preserve / `{v}` valid)"
+        except Exception:
+            row["constraints"] = "⚠️ parse error"
+
+    admit_text = _fetch_file(repo, f"tasks/{task_id}/admission.json", head_sha, gh_token)
+    if admit_text:
+        try:
+            admit = json.loads(admit_text)
+            ok = bool(admit.get("admitted"))
+            mode = admit.get("mode", "?")
+            platform = admit.get("platform", "?")
+            runs = len(admit.get("runs") or {})
+            row["admission"] = f"{'✅ admitted' if ok else '❌ not admitted'} (`{mode}`, `{platform}`, {runs} runs)"
+        except Exception:
+            row["admission"] = "⚠️ parse error"
+
+    data_text = _fetch_file(repo, f"tasks/{task_id}/data.json", head_sha, gh_token)
+    if data_text:
+        try:
+            dobj = json.loads(data_text)
+            parts = dobj.get("parts") or {}
+            total_mb = sum(p.get("bytes", 0) for p in parts.values()) / (1024 * 1024)
+            remote_msg = check_hf_manifest(task_id, dobj, pr_body, hf_token)
+            row["data_status"] = f"{len(parts)} parts ({total_mb:.1f} MiB unpacked) · {remote_msg}"
+        except Exception:
+            row["data_status"] = "⚠️ `data.json` parse error"
+    return row
+
+
+def main() -> int:
+    token = os.environ.get("GH_TOKEN", "").strip()
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not token or not repo or not event_path:
+        print("Missing GH_TOKEN, GITHUB_REPOSITORY, or GITHUB_EVENT_PATH", file=sys.stderr)
+        return 1
+    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    pr = event.get("pull_request") or {}
+    if not pr:
+        return 0
+    pr_number = int(pr["number"])
+    head_sha = str((pr.get("head") or {}).get("sha") or "")
+    pr_body = str(pr.get("body") or "")
+
+    files = _list_pr_files(repo, pr_number, token)
+    task_ids, pr_kind, labels = classify_pr(files)
+    if labels:
+        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
+    if not task_ids:
+        return 0
+
+    proposal_status = check_proposal_link(repo, pr_body, pr_kind, token)
+    task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
+    body = render_overview_markdown(
+        pr_kind=pr_kind,
+        head_sha=head_sha,
+        proposal_status=proposal_status,
+        task_rows=task_rows,
+    )
+    upsert_sticky_comment(repo, pr_number, OVERVIEW_MARKER, body, token)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

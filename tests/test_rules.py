@@ -192,6 +192,7 @@ REPO = {
     "repo-packages-used": lambda r: (r / "images/linux/packages/tool-1.0").mkdir(parents=True),
     "repo-agents-described": lambda r: sub(r / agents.SOURCES, r"\{version\}", "1.2.3"),
     "repo-ci-check": lambda r: append(r / ".github/workflows/check.yml", "  - run: pytest\n"),
+    "repo-rubrics-valid": lambda r: write(r / "rubrics/bad.toml", '[[criteria]]\nname = ""\n'),
     "repo-no-secrets": lambda r: write(r / "frontierwork/key.txt", "AKIA" + "A" * 16 + "\n"),
     "repo-tests": lambda r: write(r / "tests/test_bad.py",
                                   "import unittest\n\n\nclass Bad(unittest.TestCase):\n"

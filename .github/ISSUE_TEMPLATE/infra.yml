@@ -1,0 +1,32 @@
+name: Infrastructure / Tooling Issue
+description: Report a bug or improvement request for frontierwork CLI, shared Linux image, CI workflows, or skills.
+title: "[infra] <short description>"
+labels:
+  - tooling/ci
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - frontierwork CLI / selfcheck
+        - Shared Linux image / packages
+        - External data sync (HF)
+        - CI workflows / review bots
+        - Skills / documentation
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Describe the problem, expected behavior, and command output.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: macOS arm64 / Ubuntu 24.04 amd64, Python 3.12, Docker 27
+    validations:
+      required: false

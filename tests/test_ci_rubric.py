@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CI_DIR = REPO_ROOT / "scripts" / "ci"
+if str(CI_DIR) not in sys.path:
+    sys.path.insert(0, str(CI_DIR))
+
+
+def _load_ci(name: str):
+    spec = importlib.util.spec_from_file_location(name, CI_DIR / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+common = _load_ci("common")
+discord_notify = _load_ci("discord_notify")
+pr_overview = _load_ci("pr_overview")
+pr_review_gate = _load_ci("pr_review_gate")
+render_harbor_check = _load_ci("render_harbor_check")
+rubric_review = _load_ci("rubric_review")
+run_harbor_check = _load_ci("run_harbor_check")
+
+
+class _FakeResp:
+    def __init__(self, payload: dict, status: int = 200):
+        self._body = json.dumps(payload).encode("utf-8")
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class CommonHelpersTest(unittest.TestCase):
+    def test_slash_command_ignores_code_and_quotes(self):
+        body = "> /approve\n```\n/decline\n```\nDo not run `/review` here.\n\n/review effort=high model=gpt-6.2-astra\n"
+        cmd, tokens = common.parse_slash_command(body, ("/review", "/approve", "/decline"))
+        self.assertEqual(cmd, "/review")
+        kv, rest = common.parse_kv_args(tokens)
+        self.assertEqual(kv, {"effort": "high", "model": "gpt-6.2-astra"})
+        self.assertEqual(rest, [])
+
+    def test_read_llm_config_parses_three_stages(self):
+        cfg = common.read_llm_config(REPO_ROOT / ".github" / "llm-config.yml")
+        self.assertEqual(cfg["proposal_review"]["model"], "claude-opus-5-5")
+        self.assertEqual(cfg["pr_review"]["agent"], "codex")
+        self.assertEqual(cfg["pr_review"]["model"], "gpt-6.2-astra")
+        self.assertEqual(cfg["pr_review"]["reasoning_effort"], "medium")
+        self.assertEqual(cfg["trial_analysis"]["agent"], "claude-code")
+        self.assertEqual(cfg["trial_analysis"]["model"], "claude-opus-5-5")
+
+    def test_normalize_base_url(self):
+        self.assertEqual(common.normalize_base_url("https://relay.example/", "openai"), "https://relay.example/v1")
+        self.assertEqual(common.normalize_base_url("https://relay.example/v1/", "openai"), "https://relay.example/v1")
+        self.assertEqual(common.normalize_base_url("https://relay.example/v1/", "anthropic"), "https://relay.example")
+        self.assertEqual(common.normalize_base_url("https://relay.example/v1/messages", "anthropic"), "https://relay.example")
+
+    def test_scrub_secrets_redacts_keys_and_urls(self):
+        text = "POST https://secret-relay.invalid/v1 token=secret_key_123456"
+        cleaned = common.scrub_secrets(text, ["https://secret-relay.invalid/v1", "secret_key_123456"])
+        self.assertNotIn("secret-relay.invalid", cleaned)
+        self.assertNotIn("secret_key_123456", cleaned)
+        self.assertIn("[REDACTED]", cleaned)
+
+
+class RubricReviewTest(unittest.TestCase):
+    def test_dry_run_and_byte_cap(self):
+        big_body = "x" * (rubric_review.MAX_PROPOSAL_BYTES + 2000)
+        res = rubric_review.review_proposal(
+            title="Track B grid workflow",
+            body=big_body,
+            labels=["task-proposal", "track-b"],
+            dry_run=True,
+        )
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(res["track_hint"], "track-b")
+        self.assertEqual(res["model"], "claude-opus-5-5")
+        self.assertLess(res["user_chars"], rubric_review.MAX_PROPOSAL_BYTES + 500)
+
+    def test_anthropic_call_and_rendering(self):
+        sample_json = {
+            "decision": "Accept",
+            "track": "track-a",
+            "domain": "Computer Science",
+            "confidence": "high",
+            "summary": "Real engineering workflow with clear G/P/V boundaries.",
+            "criteria": {
+                k: {"rating": "pass", "rationale": "Solid evidence."}
+                for k in rubric_review.CRITERIA_ORDER
+            },
+            "clarifications": ["Confirm license for sample dataset."],
+            "engineering_risks": ["Verify offline mock parity."],
+            "review_markdown": "Looks strong overall.",
+        }
+        seen = {}
+
+        def fake_open(req, timeout=120):
+            seen["url"] = req.full_url
+            seen["headers"] = dict(req.header_items())
+            return _FakeResp({"content": [{"type": "text", "text": json.dumps(sample_json)}]})
+
+        env = {"FW_PROPOSAL_API_KEY": "test-key-value", "FW_PROPOSAL_BASE_URL": "https://relay.test/v1"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            res = rubric_review.review_proposal(
+                title="Sample task",
+                body="Track A real project workflow.",
+                provider="anthropic",
+                model="claude-opus-5-5",
+                opener=fake_open,
+            )
+        self.assertEqual(seen["url"], "https://relay.test/v1/messages")
+        self.assertEqual(res["decision"], "Accept")
+        md = rubric_review.render_proposal_comment(res, discord_msg_id="111", discord_thread_id="111")
+        self.assertIn("frontierwork-discord:msg=111:thread=111", md)
+        self.assertIn("🟢 Accept", md)
+
+    def test_openai_responses_fallback(self):
+        sample_json = {
+            "decision": "Lean Accept",
+            "track": "track-b",
+            "domain": "Electrical Engineering",
+            "confidence": "medium",
+            "summary": "Real grid workflow.",
+            "criteria": {k: {"rating": "pass", "rationale": "ok"} for k in rubric_review.CRITERIA_ORDER},
+            "clarifications": [],
+            "engineering_risks": [],
+            "review_markdown": "Good.",
+        }
+        calls = []
+
+        def fake_open(req, timeout=120):
+            calls.append(req.full_url)
+            if req.full_url.endswith("/chat/completions"):
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"{}"))
+            return _FakeResp({"output_text": json.dumps(sample_json)})
+
+        env = {"FW_PROPOSAL_API_KEY": "test-key-value", "FW_PROPOSAL_BASE_URL": "https://relay.test"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            res = rubric_review.review_proposal(
+                title="Grid task",
+                body="Track B proposal.",
+                provider="openai",
+                model="gpt-6.2-sol",
+                opener=fake_open,
+            )
+        self.assertEqual(calls, ["https://relay.test/v1/chat/completions", "https://relay.test/v1/responses"])
+        self.assertEqual(res["decision"], "Lean Accept")
+
+    def test_approval_templates_differ_by_track(self):
+        a = rubric_review.render_approval_comment("track-a", 12, "frontierwork/frontierwork")
+        b = rubric_review.render_approval_comment("track-b", 13, "frontierwork/frontierwork", "@alice")
+        self.assertIn("Proposal: #12", a)
+        self.assertIn("Fork", a)
+        self.assertIn("frontierwork new", a)
+        self.assertIn("No GitHub, Hugging Face, or Docker setup is needed", b)
+        self.assertIn("@alice", b)
+
+
+class DiscordNotifyTest(unittest.TestCase):
+    def test_forum_post_and_patch_with_thread_id(self):
+        calls = []
+
+        def fake_open(req, timeout=20):
+            calls.append((req.get_method(), req.full_url, json.loads(req.data.decode("utf-8"))))
+            if req.get_method() == "POST":
+                return _FakeResp({"id": "999001", "channel_id": "999001"})
+            return _FakeResp({"id": "999001"})
+
+        created = discord_notify.send_or_update(
+            "https://discord.com/api/webhooks/1/tok",
+            issue_number=7,
+            title="Power grid upgrade",
+            url="https://github.com/frontierwork/frontierwork/issues/7",
+            decision="Accept",
+            track="track-b",
+            domain="Electrical Engineering",
+            summary="Strong proposal.",
+            opener=fake_open,
+        )
+        self.assertEqual(created["message_id"], "999001")
+        self.assertEqual(created["thread_id"], "999001")
+        self.assertIn("thread_name", calls[0][2])
+
+        updated = discord_notify.send_or_update(
+            "https://discord.com/api/webhooks/1/tok",
+            issue_number=7,
+            title="Power grid upgrade",
+            url="https://github.com/frontierwork/frontierwork/issues/7",
+            decision="Approved",
+            track="track-b",
+            domain="Approved Proposal",
+            summary="Approved.",
+            message_id="999001",
+            thread_id="999001",
+            opener=fake_open,
+        )
+        self.assertEqual(updated["message_id"], "999001")
+        self.assertEqual(calls[1][0], "PATCH")
+        self.assertIn("thread_id=999001", calls[1][1])
+        self.assertNotIn("thread_name", calls[1][2])
+
+
+class PrToolingTest(unittest.TestCase):
+    def test_pr_classification_and_hf_manifest_check(self):
+        tasks, kind, labels = pr_overview.classify_pr([
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/instruction.md", "status": "added"},
+        ])
+        self.assertEqual(tasks, ["demo-task"])
+        self.assertEqual(kind, "new task")
+        self.assertEqual(labels, ["new task"])
+
+        local_data = {"parts": {"environment/workspace": {"sha256": "a" * 64, "bytes": 1024}}}
+        remote_ok = {
+            "parts": {"environment/workspace": {"sha256": "a" * 64}},
+            "archives": {"runtime.tar.zst": {"bytes": 1048576}, "admit.tar.zst": {"bytes": 524288}},
+        }
+        msg = pr_overview.check_hf_manifest(
+            "demo-task",
+            local_data,
+            "External data: `refs/pr/4`",
+            "tok",
+            opener=lambda req, timeout=20: _FakeResp(remote_ok),
+        )
+        self.assertIn("✅ Verified", msg)
+
+    def test_model_slug_normalization_and_env(self):
+        self.assertEqual(pr_review_gate.normalize_model_for_agent("codex", "openai/gpt-6.2-astra"), "gpt-6.2-astra")
+        self.assertEqual(pr_review_gate.normalize_model_for_agent("terminus-2", "gpt-6.2-sol"), "openai/gpt-6.2-sol")
+        env = run_harbor_check.build_agent_env(
+            "codex",
+            "gpt-6.2-astra",
+            {"FW_PR_API_KEY": "k123456", "FW_PR_BASE_URL": "https://relay.test"},
+        )
+        self.assertEqual(env["OPENAI_API_KEY"], "k123456")
+        self.assertEqual(env["OPENAI_BASE_URL"], "https://relay.test/v1")
+
+    def test_render_harbor_check_parses_v026_schema(self):
+        report = {
+            "total_cost_usd": 0.042,
+            "results": [{
+                "checks": {
+                    "gpv_completeness_and_anti_cheating": {"outcome": "pass", "explanation": "Checks are solid."},
+                    "no_reference_overfitting": {"outcome": "fail", "explanation": "Hardcoded flag check."},
+                }
+            }],
+        }
+        checks, cost, err = render_harbor_check.extract_checks(report)
+        self.assertEqual(err, "")
+        self.assertAlmostEqual(cost, 0.042)
+        md, passed, failed = render_harbor_check.render_markdown(
+            task_path="tasks/demo",
+            head_sha="abcdef1234567",
+            agent="codex",
+            model="gpt-6.2-astra",
+            effort="medium",
+            checks=checks,
+            cost_usd=cost,
+            error_msg="",
+            run_url="https://example.invalid/run/1",
+            trace_tail="ok",
+        )
+        self.assertEqual((passed, failed), (1, 1))
+        self.assertIn("no_reference_overfitting", md)
+        self.assertIn("❌ Failed (1)", md)
+
+    def test_find_report_file_nested(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "job-1" / "check_report.json"
+            p.parent.mkdir(parents=True)
+            p.write_text("{}", encoding="utf-8")
+            self.assertEqual(render_harbor_check.find_report_file(Path(td)), p)
+
+
+if __name__ == "__main__":
+    unittest.main()

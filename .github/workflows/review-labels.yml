@@ -1,0 +1,36 @@
+name: Review Labels
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, reopened, synchronize, converted_to_draft]
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows:
+      - check
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: review-labels-${{ github.event.pull_request.number || github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Update review status label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -B scripts/ci/review_labels.py

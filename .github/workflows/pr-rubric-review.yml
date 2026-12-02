@@ -1,0 +1,155 @@
+name: Task Implementation Rubric Review
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
+      agent:
+        description: Optional Harbor agent override (codex, claude-code, terminus-2, gemini-cli)
+        required: false
+        default: ""
+      model:
+        description: Optional model override
+        required: false
+        default: ""
+      effort:
+        description: Optional reasoning effort override (low, medium, high, xhigh)
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'issue_comment' && !contains(github.event.comment.body, '/review'))
+        && format('pr-rubric-noop-{0}', github.run_id)
+        || format('pr-rubric-{0}', github.event.issue.number || github.event.inputs.pr_number || github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      pr_number: ${{ steps.check.outputs.pr_number }}
+      head_sha: ${{ steps.check.outputs.head_sha }}
+      task_path: ${{ steps.check.outputs.task_path }}
+      agent: ${{ steps.check.outputs.agent }}
+      model: ${{ steps.check.outputs.model }}
+      effort: ${{ steps.check.outputs.effort }}
+      harbor_version: ${{ steps.check.outputs.harbor_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Authorize trigger and resolve task
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FW_PR_REVIEW_AGENT: ${{ vars.FW_PR_REVIEW_AGENT }}
+          FW_PR_REVIEW_MODEL: ${{ vars.FW_PR_REVIEW_MODEL }}
+          FW_PR_REVIEW_EFFORT: ${{ vars.FW_PR_REVIEW_EFFORT }}
+        run: python3 -B scripts/ci/pr_review_gate.py
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ needs.gate.outputs.pr_number }}/head
+          path: pr
+          persist-credentials: false
+          sparse-checkout: |
+            tasks
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v4
+      - name: Install Harbor
+        env:
+          HARBOR_VERSION: ${{ needs.gate.outputs.harbor_version }}
+        run: uv tool install "harbor==${HARBOR_VERSION}"
+      - name: Run Harbor rubric check
+        env:
+          FW_PR_API_KEY: ${{ secrets.FW_PR_API_KEY }}
+          FW_PR_BASE_URL: ${{ secrets.FW_PR_BASE_URL }}
+          FW_PROPOSAL_API_KEY: ${{ secrets.FW_PROPOSAL_API_KEY }}
+          FW_PROPOSAL_BASE_URL: ${{ secrets.FW_PROPOSAL_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TASK_PATH: ${{ needs.gate.outputs.task_path }}
+          REVIEW_AGENT: ${{ needs.gate.outputs.agent }}
+          REVIEW_MODEL: ${{ needs.gate.outputs.model }}
+          REVIEW_EFFORT: ${{ needs.gate.outputs.effort }}
+        run: >-
+          python3 -B base/scripts/ci/run_harbor_check.py
+          --rubric base/rubrics/task-implementation.toml
+          --prompt base/rubrics/check-prompt.txt
+          --task-dir "pr/${TASK_PATH}"
+          --jobs-dir check-jobs
+          --agent "${REVIEW_AGENT}"
+          --model "${REVIEW_MODEL}"
+          --effort "${REVIEW_EFFORT}"
+          --trace-out trace.log
+      - name: Render and post rubric review
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FW_PR_API_KEY: ${{ secrets.FW_PR_API_KEY }}
+          FW_PR_BASE_URL: ${{ secrets.FW_PR_BASE_URL }}
+          FW_PROPOSAL_API_KEY: ${{ secrets.FW_PROPOSAL_API_KEY }}
+          FW_PROPOSAL_BASE_URL: ${{ secrets.FW_PROPOSAL_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TASK_PATH: ${{ needs.gate.outputs.task_path }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          REVIEW_AGENT: ${{ needs.gate.outputs.agent }}
+          REVIEW_MODEL: ${{ needs.gate.outputs.model }}
+          REVIEW_EFFORT: ${{ needs.gate.outputs.effort }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          python3 -B base/scripts/ci/render_harbor_check.py
+          --jobs-dir check-jobs
+          --task-path "${TASK_PATH}"
+          --head-sha "${HEAD_SHA}"
+          --agent "${REVIEW_AGENT}"
+          --model "${REVIEW_MODEL}"
+          --effort "${REVIEW_EFFORT}"
+          --trace trace.log
+          --run-url "${RUN_URL}"
+          --post-pr "${PR_NUMBER}"

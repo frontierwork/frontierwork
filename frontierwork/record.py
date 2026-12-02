@@ -45,6 +45,7 @@ def content_hash(task_dir: Path) -> str:
 def build(task_dir: Path, mode: str, image_name: str, platform: str | None, result: dict) -> dict:
     return {
         "format": spec.RECORD_FORMAT,
+        "canary": spec.CANARY_STRING,
         "task": result["task"],
         "content_sha256": content_hash(task_dir),
         "image": image_name,

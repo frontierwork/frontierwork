@@ -247,7 +247,7 @@ def _restore_arguments(p) -> None:
     p.add_argument("--runtime-only", action="store_true",
                    help="restore only environment/workspace and tests/data (enough to run agents)")
     p.add_argument("--rev", default="main", help="Hugging Face revision or PR ref (default: main)")
-    p.add_argument("--repo", default="", help="Hugging Face dataset repo id (default: AGI4Next/FrontierWork-Data)")
+    p.add_argument("--repo", default="", help="Hugging Face dataset repo id (default: frontierwork/frontierwork-data)")
 
 
 def _fetch_arguments(p) -> None:

@@ -114,7 +114,8 @@ _REPO = {
     "repo-agent-pointer": "CLAUDE.md holds only @AGENTS.md",
     "repo-packages-used": "every package under images/linux/packages/ is named in [metadata].packages of a task; add a package with the first task that needs it and remove it with the last",
     "repo-agents-described": "images/agents.toml gives each agent a default version of three numbers, a command, an absolute target directory, an https url that names the latest version and, for linux/amd64 and linux/arm64, its files, the command among them, each with an https url holding {version}",
-    "repo-ci-check": ".github/workflows/check.yml is exactly what `python3 -m frontierwork sync` writes and no other workflow exists; a new check goes into `python3 -m frontierwork check`, not into CI",
+    "repo-ci-check": ".github/workflows/check.yml is exactly what `python3 -m frontierwork sync` writes and only allowlisted automation workflows exist under .github/workflows/",
+    "repo-rubrics-valid": "every TOML rubric under rubrics/ defines a non-empty [[criteria]] list with unique non-empty name, description and guidance",
     "repo-no-secrets": "no file holds a private key, an access token, an API key or an absolute path under /Users; remove it and rotate the credential",
     "repo-tests": "`python3 -m unittest discover -s tests` passes",
 }

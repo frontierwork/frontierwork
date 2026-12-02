@@ -81,7 +81,10 @@ def card(task_dir: Path) -> bytes:
     lines = (task.path / CARD).read_text(encoding="utf-8").splitlines()
     for heading, table in CARD_TABLES:
         lines = _with_table(lines, heading, table(task))
-    return ("\n".join(lines) + "\n").encode("utf-8")
+    body = "\n".join(lines).lstrip("\n")
+    if spec.CANARY_GUID not in body:
+        body = f"{spec.CANARY_COMMENT}\n\n{body}"
+    return (body.rstrip("\n") + "\n").encode("utf-8")
 
 
 def generated(task_dir: Path) -> dict:

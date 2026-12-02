@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from common import (
+    gh_api,
+    is_maintainer,
+    parse_kv_args,
+    parse_slash_command,
+    read_llm_config,
+    upsert_sticky_comment,
+)
+
+RUBRIC_MARKER = "<!-- frontierwork-pr-rubric-review -->"
+TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+ALLOWED_AGENTS = frozenset({"codex", "claude-code", "terminus-2", "gemini-cli"})
+ALLOWED_EFFORTS = frozenset({"", "low", "medium", "high", "xhigh", "max"})
+
+
+def normalize_model_for_agent(agent: str, model: str) -> str:
+    slug = (model or "").strip()
+    if not slug:
+        return slug
+    if agent == "codex":
+        for prefix in ("openai/", "openai-responses/", "openai_responses/"):
+            if slug.startswith(prefix):
+                return slug[len(prefix) :]
+        return slug
+    if agent == "terminus-2" and "/" not in slug:
+        low = slug.lower()
+        if low.startswith(("gpt-", "o1", "o3", "o4")):
+            return f"openai/{slug}"
+        if low.startswith("claude-"):
+            return f"anthropic/{slug}"
+        if low.startswith("gemini-"):
+            return f"gemini/{slug}"
+    return slug
+
+
+def _write_output(values: dict[str, str]) -> None:
+    out_path = os.environ.get("GITHUB_OUTPUT", "")
+    lines = [f"{k}={v}" for k, v in values.items()]
+    if out_path:
+        with Path(out_path).open("a", encoding="utf-8") as handle:
+            for line in lines:
+                handle.write(line + "\n")
+    else:
+        print(json.dumps(values, sort_keys=True))
+
+
+def _detect_single_task(repo: str, pr_number: int, token: str) -> tuple[str, str]:
+    code, items = gh_api(f"repos/{repo}/pulls/{pr_number}/files?per_page=100", token)
+    if code != 200 or not isinstance(items, list):
+        return "", f"Could not list PR files (HTTP {code})"
+    tasks: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        match = TASK_PATH_RE.match(str(item.get("filename") or ""))
+        if match:
+            tasks.add(f"tasks/{match.group(1)}")
+    if not tasks:
+        return "", "No files under `tasks/<task-id>/` modified in this PR."
+    if len(tasks) > 1:
+        return "", f"PR modifies multiple tasks ({', '.join(sorted(tasks))}); split into one task per PR."
+    return next(iter(tasks)), ""
+
+
+def main() -> int:
+    token = os.environ.get("GH_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    cfg = read_llm_config(REPO_ROOT / ".github" / "llm-config.yml").get("pr_review", {})
+
+    agent = (os.environ.get("FW_PR_REVIEW_AGENT") or cfg.get("agent") or "codex").strip()
+    model = (os.environ.get("FW_PR_REVIEW_MODEL") or cfg.get("model") or "gpt-6.2-astra").strip()
+    effort = (os.environ.get("FW_PR_REVIEW_EFFORT") or cfg.get("reasoning_effort") or "medium").strip()
+    harbor_version = (cfg.get("harbor_version") or "0.26.0").strip()
+
+    if not token or not repo or not event_path:
+        _write_output({"should_run": "false"})
+        return 0
+    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+
+    pr_number = 0
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs") or {}
+        pr_number = int(str(inputs.get("pr_number") or "0"))
+        if inputs.get("agent"):
+            agent = str(inputs["agent"]).strip()
+        if inputs.get("model"):
+            model = str(inputs["model"]).strip()
+        if inputs.get("effort"):
+            effort = str(inputs["effort"]).strip()
+    elif event_name == "issue_comment":
+        issue = event.get("issue") or {}
+        comment = event.get("comment") or {}
+        if not issue.get("pull_request"):
+            _write_output({"should_run": "false"})
+            return 0
+        cmd, tokens = parse_slash_command(str(comment.get("body") or ""), ("/review",))
+        if cmd != "/review":
+            _write_output({"should_run": "false"})
+            return 0
+        actor = str((comment.get("user") or {}).get("login") or "")
+        if not is_maintainer(repo, actor, token):
+            print(f"Ignoring /review from non-maintainer @{actor}")
+            _write_output({"should_run": "false"})
+            return 0
+        kv, _ = parse_kv_args(tokens)
+        if kv.get("agent"):
+            agent = kv["agent"]
+        if kv.get("model"):
+            model = kv["model"]
+        if kv.get("effort"):
+            effort = kv["effort"]
+        pr_number = int(issue.get("number") or 0)
+        if comment.get("id"):
+            gh_api(
+                f"repos/{repo}/issues/comments/{comment['id']}/reactions",
+                token,
+                method="POST",
+                body={"content": "eyes"},
+            )
+    else:
+        _write_output({"should_run": "false"})
+        return 0
+
+    if pr_number <= 0:
+        _write_output({"should_run": "false"})
+        return 0
+    if agent not in ALLOWED_AGENTS:
+        agent = "codex"
+    if effort not in ALLOWED_EFFORTS:
+        effort = "medium"
+    model = normalize_model_for_agent(agent, model)
+
+    code, pr = gh_api(f"repos/{repo}/pulls/{pr_number}", token)
+    if code != 200 or not isinstance(pr, dict):
+        _write_output({"should_run": "false"})
+        return 0
+    head_sha = str((pr.get("head") or {}).get("sha") or "")
+
+    task_path, skip_reason = _detect_single_task(repo, pr_number, token)
+    if not task_path:
+        upsert_sticky_comment(
+            repo,
+            pr_number,
+            RUBRIC_MARKER,
+            f"{RUBRIC_MARKER}\n### FrontierWork Task Implementation Review\n\n⚪ Skipped: {skip_reason}\n",
+            token,
+        )
+        _write_output({"should_run": "false"})
+        return 0
+
+    run_url = ""
+    if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
+        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    placeholder = (
+        f"{RUBRIC_MARKER}\n"
+        f"### FrontierWork Task Implementation Review — `{task_path}` ⏳\n\n"
+        f"Running Harbor rubric check (`agent={agent}`, `model={model}`, `effort={effort or 'default'}`) on `{head_sha[:7]}`...\n\n"
+        + (f"<sub>[Workflow run]({run_url})</sub>\n" if run_url else "")
+    )
+    upsert_sticky_comment(repo, pr_number, RUBRIC_MARKER, placeholder, token)
+
+    _write_output({
+        "should_run": "true",
+        "pr_number": str(pr_number),
+        "head_sha": head_sha,
+        "task_path": task_path,
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "harbor_version": harbor_version,
+    })
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

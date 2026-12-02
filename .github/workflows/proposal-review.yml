@@ -1,0 +1,67 @@
+name: Proposal Review
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Proposal issue number to review
+        required: true
+        type: string
+      provider:
+        description: Optional provider override (anthropic, openai, gemini)
+        required: false
+        default: ""
+      model:
+        description: Optional model override
+        required: false
+        default: ""
+      effort:
+        description: Optional reasoning effort override
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'issue_comment' && !(contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline')))
+        && format('proposal-noop-{0}', github.run_id)
+        || format('proposal-review-{0}', github.event.issue.number || github.event.inputs.issue_number || github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  proposal:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'task-proposal'))
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'task-proposal') && (contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run proposal review handler
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FW_PROPOSAL_API_KEY: ${{ secrets.FW_PROPOSAL_API_KEY }}
+          FW_PROPOSAL_BASE_URL: ${{ secrets.FW_PROPOSAL_BASE_URL }}
+          FW_PROPOSAL_PROVIDER: ${{ vars.FW_PROPOSAL_PROVIDER }}
+          FW_PROPOSAL_MODEL: ${{ vars.FW_PROPOSAL_MODEL }}
+          FW_PROPOSAL_EFFORT: ${{ vars.FW_PROPOSAL_EFFORT }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -B scripts/ci/proposal_handler.py

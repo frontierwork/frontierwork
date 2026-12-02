@@ -145,7 +145,7 @@ class LogTest(unittest.TestCase):
         artifact = self.tmp / 'out.txt'
         artifact.write_text('hello\n', encoding='utf-8')
 
-        logger = log.RunLogger(run_dir, task='slime-cua-rl', model='gpt', agent='codex', prices=prices)
+        logger = log.RunLogger(run_dir, task='vibclean-hum', model='gpt', agent='codex', prices=prices)
         with logger.span('phase', 'agent_execution'):
             with logger.span('llm', 'gpt', attempt=1) as call:
                 call.result(usage={'input_tokens': 1000, 'output_tokens': 500}, provider='openai', ttft_s=0.2)
@@ -175,7 +175,7 @@ class LogTest(unittest.TestCase):
             log.RunLogger.attach(run_dir)
 
         ctrl_meta_dir = self.tmp / 'jobs' / 'batch-a' / 'ctrl-meta'
-        with log.RunLogger(ctrl_meta_dir, task='slime-cua-rl', metadata={'kind': 'control'}) as ctrl:
+        with log.RunLogger(ctrl_meta_dir, task='vibclean-hum', metadata={'kind': 'control'}) as ctrl:
             s_ctrl = ctrl.finish(score=0, scorable=True)
         self.assertEqual(s_ctrl['metadata']['kind'], 'control')
 

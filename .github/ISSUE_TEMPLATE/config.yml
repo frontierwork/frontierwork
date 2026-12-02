@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Propose a New Task (Google Form — Track A & Track B)
+    url: https://docs.google.com/forms/d/e/1FAIpQLSfYVkxSUfSPRWY8sJmqRAjJ5DlL884aD0Esafmyvp1_GbOtCw/viewform
+    about: Submit a new FrontierWork task proposal. Email, COI, and private file links stay in our private Sheet while a desensitized proposal issue is opened automatically.
+  - name: Discord Community (#fw-tasks)
+    url: https://discord.gg/Jt4mNxtAAn
+    about: Discuss task ideas, scope, and Linux/desktop environment feasibility before submitting.

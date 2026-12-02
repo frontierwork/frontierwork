@@ -17,7 +17,7 @@ MANIFEST = spec.DATA
 IGNORE = spec.DATA_IGNORE
 STORE_ENV = "FRONTIERWORK_DATA"
 REPO_ENV = "FW_HF_REPO"
-DEFAULT_REPO = "AGI4Next/FrontierWork-Data"
+DEFAULT_REPO = "frontierwork/frontierwork-data"
 HF_ENDPOINT = "https://huggingface.co"
 CACHE = Path("cache") / "data"
 FORMAT = 1
@@ -158,7 +158,7 @@ def describe(task_dir: Path) -> dict:
 
 def write_manifest(task_dir: Path, parts: dict) -> None:
     task_dir = Path(task_dir)
-    body = json.dumps({"format": FORMAT, "parts": parts}, indent=2, sort_keys=True) + "\n"
+    body = json.dumps({"format": FORMAT, "canary": spec.CANARY_STRING, "parts": parts}, indent=2, sort_keys=True) + "\n"
     (task_dir / MANIFEST).write_text(body, encoding="utf-8")
     (task_dir / IGNORE).write_text(ignore_text(parts), encoding="utf-8")
 
@@ -286,6 +286,7 @@ def pack(task_dir: Path, out_dir: Path, parts: dict | None = None) -> dict:
         }
     manifest_obj = {
         "format": FORMAT,
+        "canary": spec.CANARY_STRING,
         "task_id": task_dir.name,
         "archives": archives,
         "parts": parts,

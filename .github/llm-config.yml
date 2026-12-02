@@ -1,0 +1,14 @@
+proposal_review:
+  provider: anthropic
+  model: claude-opus-5-5
+
+pr_review:
+  harbor_version: "0.26.0"
+  agent: codex
+  model: gpt-6.2-astra
+  reasoning_effort: medium
+
+trial_analysis:
+  harbor_version: "0.26.0"
+  agent: claude-code
+  model: claude-opus-5-5
