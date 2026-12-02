@@ -22,7 +22,7 @@ Every submission from the [FrontierWork Task Proposal Form](https://docs.google.
 
 ### What to evaluate
 
-Treat the automated pre-screen comment as an advisory triage signal, not a final verdict. Review the proposal on five dimensions:
+Treat the automated pre-screen comment as an advisory triage signal, not a final verdict. Start by glancing at the top-level **Author–Task Fit** (`🟢 Direct` / `🟡 Adjacent` / `🔴 Unrelated`) and **Conflict of Interest** badges—use them to prioritize review effort and spot cross-domain synthetic submissions, never as an automatic rejection gate. Then review the proposal on five dimensions:
 
 1. **Work-Grounded & Workspace Coupling:** Did a real practitioner do this inside an existing project? If solving the problem outside the project directory would be equivalent, the workspace is just an input folder—reject or ask to reframe.
 2. **Natural Request & Knowability (`workspace_as_memory`):** Is the single-turn goal clear without multi-turn mind-reading, yet natural rather than an AI-generated step-by-step recipe?

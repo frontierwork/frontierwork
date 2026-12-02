@@ -106,6 +106,10 @@ def _run_screen(
             effort=effort,
         )
         highlights = (result.get("clarifications") or [])[:3] or (result.get("engineering_risks") or [])[:3]
+        fit_info = result.get("author_fit") or {}
+        fit_label = rubric_review.AUTHOR_FIT_BADGES.get(fit_info.get("rating", "unknown"), "⚪ **Unknown**")
+        coi_info = result.get("coi") or {}
+        coi_label = rubric_review.COI_BADGES.get(coi_info.get("status", "unknown"), "⚪ **Not Provided**")
         discord_res = discord_notify.send_or_update(
             webhook,
             issue_number=issue_number,
@@ -115,6 +119,8 @@ def _run_screen(
             track=result["track"],
             domain=result["domain"],
             summary=result["summary"],
+            author_fit=fit_label,
+            coi=coi_label,
             highlights=highlights,
             message_id=msg_id,
             thread_id=thread_id,

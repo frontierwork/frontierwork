@@ -44,6 +44,17 @@ DECISION_BADGES = {
     "Reject": "🔴 Reject",
     "Unavailable": "⚠️ Review Unavailable",
 }
+AUTHOR_FIT_BADGES = {
+    "direct": "🟢 **Direct**",
+    "adjacent": "🟡 **Adjacent**",
+    "unrelated": "🔴 **Unrelated**",
+    "unknown": "⚪ **Unknown**",
+}
+COI_BADGES = {
+    "none": "**None Disclosed**",
+    "disclosed": "ℹ️ **COI Disclosed**",
+    "unknown": "⚪ **Not Provided**",
+}
 
 
 def detect_track(text: str, labels: list[str] | None = None) -> str:
@@ -221,11 +232,23 @@ def normalize_result(raw: dict, fallback_track: str) -> dict:
         criteria[name] = {"rating": rating, "rationale": str(item.get("rationale") or "").strip()}
     clarifications = [str(x).strip() for x in (raw.get("clarifications") or []) if str(x).strip()]
     risks = [str(x).strip() for x in (raw.get("engineering_risks") or []) if str(x).strip()]
+    raw_fit = raw.get("author_fit") if isinstance(raw.get("author_fit"), dict) else {}
+    fit_rating = str(raw_fit.get("rating") or "unknown").strip().lower()
+    if fit_rating not in AUTHOR_FIT_BADGES:
+        fit_rating = "unknown"
+    fit_rationale = str(raw_fit.get("rationale") or "").strip()
+    raw_coi = raw.get("coi") if isinstance(raw.get("coi"), dict) else {}
+    coi_status = str(raw_coi.get("status") or "unknown").strip().lower()
+    if coi_status not in COI_BADGES:
+        coi_status = "unknown"
+    coi_note = str(raw_coi.get("note") or "").strip()
     return {
         "decision": decision,
         "track": track,
         "domain": str(raw.get("domain") or "Unclassified").strip(),
         "confidence": confidence,
+        "author_fit": {"rating": fit_rating, "rationale": fit_rationale},
+        "coi": {"status": coi_status, "note": coi_note},
         "summary": str(raw.get("summary") or "").strip(),
         "criteria": criteria,
         "clarifications": clarifications,
@@ -301,11 +324,32 @@ def render_proposal_comment(
     confidence = result.get("confidence", "medium")
     model = result.get("model", "")
 
+    author_fit = result.get("author_fit") if isinstance(result.get("author_fit"), dict) else {}
+    fit_rating = str(author_fit.get("rating") or "unknown").strip().lower()
+    fit_badge = AUTHOR_FIT_BADGES.get(fit_rating, AUTHOR_FIT_BADGES["unknown"])
+    fit_rationale = str(author_fit.get("rationale") or "").strip()
+    fit_line = f"- **Author–Task Fit**: {fit_badge}"
+    if fit_rationale:
+        fit_line += f" — {fit_rationale}"
+    fit_line += " <sub>advisory — stated background fit, not a gate</sub>"
+
+    coi = result.get("coi") if isinstance(result.get("coi"), dict) else {}
+    coi_status = str(coi.get("status") or "unknown").strip().lower()
+    coi_badge = COI_BADGES.get(coi_status, COI_BADGES["unknown"])
+    coi_note = str(coi.get("note") or "").strip()
+    coi_line = f"- **Conflict of Interest**: {coi_badge}"
+    if coi_note and coi_status == "disclosed":
+        coi_line += f" — {coi_note}"
+    coi_line += " <sub>advisory — from author disclosure; maintainer decides</sub>"
+
     lines = [
         marker + discord_marker,
         "### FrontierWork Proposal Pre-Screen",
         "",
         f"**Signal**: {badge} · **Confidence**: `{confidence}` · **Track**: `{track}` · **Domain**: {domain}",
+        "",
+        fit_line,
+        coi_line,
         "",
     ]
     if result.get("summary"):
@@ -390,7 +434,7 @@ def render_approval_comment(track: str, issue_number: int, repo: str, assignee: 
             "Your proposal has been approved (`proposal:accepted`).\n\n"
             "#### What happens next (zero GitHub / Docker required)\n"
             "1. **No GitHub, Hugging Face, or Docker setup is needed on your side.** "
-            "A paired Core Contributor will reach out using the private email or Discord handle you submitted in the proposal form.\n"
+            "A paired Core Contributor will reach out using the email or Discord handle you submitted in the proposal form.\n"
             "2. Please prepare a private shared folder link (for example, Google Drive or an institutional file share) containing:\n"
             "   - The **desensitized starting project archive** (remove credentials/tokens, personal data, internal hostnames, and unlicensed files).\n"
             "   - The **natural original request** (one concise paragraph, not a step-by-step checklist).\n"

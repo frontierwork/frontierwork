@@ -48,6 +48,8 @@ def build_embed_payload(
     track: str,
     domain: str,
     summary: str,
+    author_fit: str = "",
+    coi: str = "",
     highlights: list[str] | None = None,
     status_note: str = "",
     include_thread_name: bool = True,
@@ -62,6 +64,10 @@ def build_embed_payload(
         {"name": "Domain", "value": _truncate(domain or "Unclassified", 1024), "inline": True},
         {"name": "Review Signal", "value": f"{emoji} **{decision}**", "inline": True},
     ]
+    if author_fit:
+        fields.append({"name": "Author–Task Fit (Advisory)", "value": _truncate(author_fit, 1024), "inline": True})
+    if coi:
+        fields.append({"name": "COI (Advisory)", "value": _truncate(coi, 1024), "inline": True})
     if summary:
         fields.append({"name": "Summary", "value": _truncate(summary, 1024), "inline": False})
     if highlights:
@@ -71,7 +77,7 @@ def build_embed_payload(
     if track == "track-b":
         fields.append({
             "name": "Track B Maintainer Note",
-            "value": "Expert contact details and private attachments live in the private Google Sheet. Claim this thread to pair with the domain expert.",
+            "value": "Private Supporting Files links live in the intake Google Sheet. Claim this thread to pair with the domain expert.",
             "inline": False,
         })
     if status_note:
@@ -134,6 +140,8 @@ def send_or_update(
     track: str,
     domain: str,
     summary: str,
+    author_fit: str = "",
+    coi: str = "",
     highlights: list[str] | None = None,
     status_note: str = "",
     message_id: str = "",
@@ -153,6 +161,8 @@ def send_or_update(
             track=track,
             domain=domain,
             summary=summary,
+            author_fit=author_fit,
+            coi=coi,
             highlights=highlights,
             status_note=status_note,
             include_thread_name=False,
@@ -184,6 +194,8 @@ def send_or_update(
         track=track,
         domain=domain,
         summary=summary,
+        author_fit=author_fit,
+        coi=coi,
         highlights=highlights,
         status_note=status_note,
         include_thread_name=True,

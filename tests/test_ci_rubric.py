@@ -102,6 +102,8 @@ class RubricReviewTest(unittest.TestCase):
             "track": "track-a",
             "domain": "Computer Science",
             "confidence": "high",
+            "author_fit": {"rating": "direct", "rationale": "RL systems researcher with published work in this stack."},
+            "coi": {"status": "disclosed", "note": "Employed by Example Corp; submitted independently."},
             "summary": "Real engineering workflow with clear G/P/V boundaries.",
             "criteria": {
                 k: {"rating": "pass", "rationale": "Solid evidence."}
@@ -129,9 +131,27 @@ class RubricReviewTest(unittest.TestCase):
             )
         self.assertEqual(seen["url"], "https://relay.test/v1/messages")
         self.assertEqual(res["decision"], "Accept")
+        self.assertEqual(res["author_fit"]["rating"], "direct")
+        self.assertEqual(res["coi"]["status"], "disclosed")
         md = rubric_review.render_proposal_comment(res, discord_msg_id="111", discord_thread_id="111")
         self.assertIn("frontierwork-discord:msg=111:thread=111", md)
         self.assertIn("🟢 Accept", md)
+        self.assertIn("🟢 **Direct**", md)
+        self.assertIn("ℹ️ **COI Disclosed**", md)
+        embed = discord_notify.build_embed_payload(
+            issue_number=2,
+            title="Sample task",
+            url="https://github.com/frontierwork/frontierwork/issues/2",
+            decision="Accept",
+            track="track-a",
+            domain="Computer Science",
+            summary="Summary",
+            author_fit="🟢 **Direct**",
+            coi="ℹ️ **COI Disclosed**",
+        )["embeds"][0]
+        field_names = [f["name"] for f in embed["fields"]]
+        self.assertIn("Author–Task Fit (Advisory)", field_names)
+        self.assertIn("COI (Advisory)", field_names)
 
     def test_openai_responses_fallback(self):
         sample_json = {
