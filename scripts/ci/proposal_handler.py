@@ -22,26 +22,43 @@ from common import (
     upsert_sticky_comment,
 )
 import discord_notify
+import reviewer_assign
 import rubric_review
 
 STICKY_MARKER = "<!-- frontierwork-proposal-review -->"
 DISCORD_MARKER_RE = re.compile(r"<!--\s*frontierwork-discord:msg=([^:\s>]*):thread=([^\s>]*)\s*-->")
+DISCORD_STATE_RE = re.compile(r"<!--\s*frontierwork-discord-state:([A-Za-z0-9_=-]+)\s*-->")
 
 
-def _find_sticky_state(repo: str, issue_number: int, token: str) -> tuple[bool, str, str]:
+def _find_sticky_state(repo: str, issue_number: int, token: str) -> tuple[bool, str, str, dict]:
     code, comments = gh_api(f"repos/{repo}/issues/{issue_number}/comments?per_page=100", token)
     if code != 200 or not isinstance(comments, list):
-        return False, "", ""
+        return False, "", "", {}
     for item in comments:
         if not isinstance(item, dict):
             continue
         body = str(item.get("body") or "")
         if STICKY_MARKER in body:
             match = DISCORD_MARKER_RE.search(body)
+            state_match = DISCORD_STATE_RE.search(body)
+            saved_state = rubric_review.decode_discord_state(state_match.group(1)) if state_match else {}
             if match:
-                return True, match.group(1), match.group(2)
-            return True, "", ""
-    return False, "", ""
+                return True, match.group(1), match.group(2), saved_state
+            return True, "", "", saved_state
+    return False, "", "", {}
+
+
+def _issue_assignees(issue: dict) -> list[str]:
+    out: list[str] = []
+    for item in issue.get("assignees") or []:
+        if isinstance(item, dict) and item.get("login"):
+            out.append(str(item["login"]))
+    return out
+
+
+def _extract_domain_from_body(body: str) -> str:
+    match = re.search(r"-\s*\*\*Domain:\*\*\s*(.+)", body or "")
+    return match.group(1).strip() if match else ""
 
 
 def _add_labels(repo: str, issue_number: int, labels: list[str], token: str) -> None:
@@ -73,10 +90,11 @@ def _run_screen(
     url = str(issue.get("html_url") or f"https://github.com/{repo}/issues/{issue_number}")
     labels = [str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)]
 
-    exists, msg_id, thread_id = _find_sticky_state(repo, issue_number, token)
+    exists, msg_id, thread_id, _ = _find_sticky_state(repo, issue_number, token)
     if exists and not force:
         print(f"Sticky proposal review already exists on #{issue_number}; skipping duplicate opened trigger.")
         return 0
+    current_assignees = _issue_assignees(issue)
 
     run_url = ""
     if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
@@ -110,6 +128,15 @@ def _run_screen(
         fit_label = rubric_review.AUTHOR_FIT_BADGES.get(fit_info.get("rating", "unknown"), "⚪ **Unknown**")
         coi_info = result.get("coi") or {}
         coi_label = rubric_review.COI_BADGES.get(coi_info.get("status", "unknown"), "⚪ **Not Provided**")
+        discord_state = {
+            "decision": result["decision"],
+            "track": result["track"],
+            "domain": result["domain"],
+            "summary": result["summary"][:600],
+            "author_fit": fit_label,
+            "coi": coi_label,
+            "highlights": [h[:240] for h in highlights],
+        }
         discord_res = discord_notify.send_or_update(
             webhook,
             issue_number=issue_number,
@@ -121,6 +148,7 @@ def _run_screen(
             summary=result["summary"],
             author_fit=fit_label,
             coi=coi_label,
+            assigned_reviewers=current_assignees,
             highlights=highlights,
             message_id=msg_id,
             thread_id=thread_id,
@@ -131,6 +159,7 @@ def _run_screen(
             result,
             discord_msg_id=new_msg_id,
             discord_thread_id=new_thread_id,
+            discord_state=discord_state,
             run_url=run_url,
         )
         upsert_sticky_comment(repo, issue_number, STICKY_MARKER, scrub_secrets(comment_md, secrets_to_scrub), token)
@@ -178,7 +207,8 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
     comment_body = ensure_canary(rubric_review.render_approval_comment(track, issue_number, repo, assignee))
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
 
-    _, msg_id, thread_id = _find_sticky_state(repo, issue_number, token)
+    _, msg_id, thread_id, saved = _find_sticky_state(repo, issue_number, token)
+    current_assignees = _issue_assignees(issue)
     discord_notify.send_or_update(
         os.environ.get("DISCORD_WEBHOOK_URL", ""),
         issue_number=issue_number,
@@ -186,8 +216,11 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
         url=url,
         decision="Approved",
         track=track,
-        domain="Approved Proposal",
+        domain=saved.get("domain") or _extract_domain_from_body(body) or "Approved Proposal",
         summary=f"Approved by @{actor}" + (f" · paired with {assignee}" if assignee else ""),
+        author_fit=saved.get("author_fit", ""),
+        coi=saved.get("coi", ""),
+        assigned_reviewers=current_assignees,
         status_note="Labeled `proposal:accepted` on GitHub.",
         message_id=msg_id,
         thread_id=thread_id,
@@ -212,7 +245,8 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
     gh_api(f"repos/{repo}/issues/{issue_number}", token, method="PATCH", body={"state": "closed"})
 
-    _, msg_id, thread_id = _find_sticky_state(repo, issue_number, token)
+    _, msg_id, thread_id, saved = _find_sticky_state(repo, issue_number, token)
+    current_assignees = _issue_assignees(issue)
     discord_notify.send_or_update(
         os.environ.get("DISCORD_WEBHOOK_URL", ""),
         issue_number=issue_number,
@@ -220,12 +254,120 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
         url=url,
         decision="Declined",
         track=track,
-        domain="Closed Proposal",
+        domain=saved.get("domain") or _extract_domain_from_body(body) or "Closed Proposal",
         summary=reason or f"Declined by @{actor}.",
+        author_fit=saved.get("author_fit", ""),
+        coi=saved.get("coi", ""),
+        assigned_reviewers=current_assignees,
         status_note="Labeled `proposal:closed` and closed on GitHub.",
         message_id=msg_id,
         thread_id=thread_id,
     )
+    return 0
+
+
+def _handle_assign(repo: str, issue: dict, tokens: list[str], actor: str, token: str) -> int:
+    issue_number = int(issue["number"])
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    url = str(issue.get("html_url") or f"https://github.com/{repo}/issues/{issue_number}")
+    labels = [str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)]
+    track = rubric_review.detect_track(f"{title}\n{body}", labels)
+    author_login = str((issue.get("user") or {}).get("login") or "")
+    slot, targets = reviewer_assign.parse_assign_args(tokens)
+    _, msg_id, thread_id, saved = _find_sticky_state(repo, issue_number, token)
+    domain = saved.get("domain") or _extract_domain_from_body(body) or "Unclassified"
+
+    pool_missing = False
+    if not targets:
+        exclude = set(_issue_assignees(issue))
+        proposer_match = re.search(r"\*\*Proposer GitHub:\*\*\s*@([A-Za-z0-9-]+)", body)
+        if proposer_match:
+            exclude.add(proposer_match.group(1))
+        picked = reviewer_assign.pick_from_pool(
+            repo,
+            slot=slot or "domain",
+            domain_hint=domain,
+            exclude=exclude,
+            token=token,
+        )
+        if picked:
+            targets = [picked]
+        else:
+            pool_missing = True
+
+    result = (
+        reviewer_assign.assign_reviewers(
+            repo,
+            issue_number,
+            targets,
+            is_pr=False,
+            author_login=author_login,
+            slot=slot,
+            token=token,
+        )
+        if targets
+        else {"assigned": [], "rejected": [], "skipped_self": [], "current_assignees": _issue_assignees(issue), "slot": slot}
+    )
+    comment_body = ensure_canary(
+        reviewer_assign.render_assign_comment(result, is_pr=False, actor=actor, pool_missing=pool_missing)
+    )
+    gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
+
+    if result.get("assigned") and msg_id:
+        assigned_text = ", ".join(f"@{u}" for u in result["assigned"])
+        discord_notify.send_or_update(
+            os.environ.get("DISCORD_WEBHOOK_URL", ""),
+            issue_number=issue_number,
+            title=title,
+            url=url,
+            decision=saved.get("decision") or "Needs Clarification",
+            track=saved.get("track") or track,
+            domain=domain,
+            summary=saved.get("summary") or f"Assigned to {assigned_text} for Stage 1 proposal review.",
+            author_fit=saved.get("author_fit", ""),
+            coi=saved.get("coi", ""),
+            assigned_reviewers=result.get("current_assignees") or result["assigned"],
+            highlights=saved.get("highlights"),
+            status_note=f"Assigned {assigned_text} (by @{actor}) for Stage 1 proposal review.",
+            message_id=msg_id,
+            thread_id=thread_id,
+        )
+    return 0
+
+
+def _handle_unassign(repo: str, issue: dict, tokens: list[str], actor: str, token: str) -> int:
+    issue_number = int(issue["number"])
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    url = str(issue.get("html_url") or f"https://github.com/{repo}/issues/{issue_number}")
+    labels = [str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)]
+    track = rubric_review.detect_track(f"{title}\n{body}", labels)
+    _, targets = reviewer_assign.parse_assign_args(tokens)
+    result = reviewer_assign.unassign_reviewers(repo, issue_number, targets, is_pr=False, token=token)
+    comment_body = ensure_canary(reviewer_assign.render_unassign_comment(result, actor=actor))
+    gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
+
+    _, msg_id, thread_id, saved = _find_sticky_state(repo, issue_number, token)
+    if targets and msg_id:
+        removed_text = ", ".join(f"@{u}" for u in targets)
+        discord_notify.send_or_update(
+            os.environ.get("DISCORD_WEBHOOK_URL", ""),
+            issue_number=issue_number,
+            title=title,
+            url=url,
+            decision=saved.get("decision") or "Needs Clarification",
+            track=saved.get("track") or track,
+            domain=saved.get("domain") or _extract_domain_from_body(body) or "Unclassified",
+            summary=saved.get("summary") or f"Updated proposal reviewer assignment on #{issue_number}.",
+            author_fit=saved.get("author_fit", ""),
+            coi=saved.get("coi", ""),
+            assigned_reviewers=result.get("current_assignees") or [],
+            highlights=saved.get("highlights"),
+            status_note=f"Unassigned {removed_text} (by @{actor}).",
+            message_id=msg_id,
+            thread_id=thread_id,
+        )
     return 0
 
 
@@ -273,7 +415,7 @@ def main() -> int:
         comment = event.get("comment") or {}
         actor = str((comment.get("user") or {}).get("login") or "")
         body = str(comment.get("body") or "")
-        cmd, tokens = parse_slash_command(body, ("/review", "/approve", "/decline"))
+        cmd, tokens = parse_slash_command(body, ("/review", "/approve", "/decline", "/assign", "/unassign"))
         if not cmd:
             return 0
         if not is_maintainer(repo, actor, token):
@@ -281,7 +423,7 @@ def main() -> int:
             return 0
         comment_id = comment.get("id")
         if comment_id:
-            reaction = "rocket" if cmd == "/approve" else "eyes"
+            reaction = "rocket" if cmd == "/approve" else ("+1" if cmd in ("/assign", "/unassign") else "eyes")
             gh_api(
                 f"repos/{repo}/issues/comments/{comment_id}/reactions",
                 token,
@@ -303,6 +445,10 @@ def main() -> int:
             return _handle_approve(repo, issue, tokens, actor, token)
         if cmd == "/decline":
             return _handle_decline(repo, issue, tokens, actor, token)
+        if cmd == "/assign":
+            return _handle_assign(repo, issue, tokens, actor, token)
+        if cmd == "/unassign":
+            return _handle_unassign(repo, issue, tokens, actor, token)
     return 0
 
 

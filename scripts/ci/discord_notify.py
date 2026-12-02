@@ -50,6 +50,7 @@ def build_embed_payload(
     summary: str,
     author_fit: str = "",
     coi: str = "",
+    assigned_reviewers: list[str] | None = None,
     highlights: list[str] | None = None,
     status_note: str = "",
     include_thread_name: bool = True,
@@ -68,6 +69,10 @@ def build_embed_payload(
         fields.append({"name": "Author–Task Fit (Advisory)", "value": _truncate(author_fit, 1024), "inline": True})
     if coi:
         fields.append({"name": "COI (Advisory)", "value": _truncate(coi, 1024), "inline": True})
+    if assigned_reviewers:
+        who = ", ".join(f"@{u.lstrip('@')}" for u in assigned_reviewers if u)
+        if who:
+            fields.append({"name": "Assigned Reviewer", "value": _truncate(who, 1024), "inline": True})
     if summary:
         fields.append({"name": "Summary", "value": _truncate(summary, 1024), "inline": False})
     if highlights:
@@ -142,6 +147,7 @@ def send_or_update(
     summary: str,
     author_fit: str = "",
     coi: str = "",
+    assigned_reviewers: list[str] | None = None,
     highlights: list[str] | None = None,
     status_note: str = "",
     message_id: str = "",
@@ -163,6 +169,7 @@ def send_or_update(
             summary=summary,
             author_fit=author_fit,
             coi=coi,
+            assigned_reviewers=assigned_reviewers,
             highlights=highlights,
             status_note=status_note,
             include_thread_name=False,
@@ -196,6 +203,7 @@ def send_or_update(
         summary=summary,
         author_fit=author_fit,
         coi=coi,
+        assigned_reviewers=assigned_reviewers,
         highlights=highlights,
         status_note=status_note,
         include_thread_name=True,

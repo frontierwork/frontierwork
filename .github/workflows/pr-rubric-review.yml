@@ -26,7 +26,9 @@ permissions: {}
 
 concurrency:
   group: >-
-    ${{ (github.event_name == 'issue_comment' && !contains(github.event.comment.body, '/review'))
+    ${{ github.event_name == 'issue_comment' && (contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign')) && !contains(github.event.comment.body, '/review')
+        && format('pr-assign-{0}', github.event.issue.number)
+        || (github.event_name == 'issue_comment' && !contains(github.event.comment.body, '/review'))
         && format('pr-rubric-noop-{0}', github.run_id)
         || format('pr-rubric-{0}', github.event.issue.number || github.event.inputs.pr_number || github.run_id) }}
   cancel-in-progress: true
@@ -35,7 +37,7 @@ jobs:
   gate:
     if: >-
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && (contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

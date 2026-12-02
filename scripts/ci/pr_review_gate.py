@@ -13,6 +13,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (
+    ensure_canary,
     gh_api,
     is_maintainer,
     parse_kv_args,
@@ -20,6 +21,7 @@ from common import (
     read_llm_config,
     upsert_sticky_comment,
 )
+import reviewer_assign
 
 RUBRIC_MARKER = "<!-- frontierwork-pr-rubric-review -->"
 TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
@@ -109,13 +111,62 @@ def main() -> int:
         if not issue.get("pull_request"):
             _write_output({"should_run": "false"})
             return 0
-        cmd, tokens = parse_slash_command(str(comment.get("body") or ""), ("/review",))
-        if cmd != "/review":
+        cmd, tokens = parse_slash_command(str(comment.get("body") or ""), ("/review", "/assign", "/unassign"))
+        if not cmd:
             _write_output({"should_run": "false"})
             return 0
         actor = str((comment.get("user") or {}).get("login") or "")
         if not is_maintainer(repo, actor, token):
-            print(f"Ignoring /review from non-maintainer @{actor}")
+            print(f"Ignoring {cmd} from non-maintainer @{actor}")
+            _write_output({"should_run": "false"})
+            return 0
+        pr_number = int(issue.get("number") or 0)
+        if comment.get("id"):
+            reaction = "+1" if cmd in ("/assign", "/unassign") else "eyes"
+            gh_api(
+                f"repos/{repo}/issues/comments/{comment['id']}/reactions",
+                token,
+                method="POST",
+                body={"content": reaction},
+            )
+        if cmd in ("/assign", "/unassign"):
+            author_login = str((issue.get("user") or {}).get("login") or "")
+            slot, targets = reviewer_assign.parse_assign_args(tokens)
+            if cmd == "/assign":
+                pool_missing = False
+                if not targets:
+                    exclude = {author_login} | set(reviewer_assign.get_current_assignees(repo, pr_number, token))
+                    picked = reviewer_assign.pick_from_pool(
+                        repo,
+                        slot=slot or "domain",
+                        domain_hint=str(issue.get("title") or ""),
+                        exclude=exclude,
+                        token=token,
+                    )
+                    if picked:
+                        targets = [picked]
+                    else:
+                        pool_missing = True
+                result = (
+                    reviewer_assign.assign_reviewers(
+                        repo,
+                        pr_number,
+                        targets,
+                        is_pr=True,
+                        author_login=author_login,
+                        slot=slot,
+                        token=token,
+                    )
+                    if targets
+                    else {"assigned": [], "rejected": [], "skipped_self": [], "current_assignees": [], "slot": slot}
+                )
+                reply = ensure_canary(
+                    reviewer_assign.render_assign_comment(result, is_pr=True, actor=actor, pool_missing=pool_missing)
+                )
+            else:
+                result = reviewer_assign.unassign_reviewers(repo, pr_number, targets, is_pr=True, token=token)
+                reply = ensure_canary(reviewer_assign.render_unassign_comment(result, actor=actor))
+            gh_api(f"repos/{repo}/issues/{pr_number}/comments", token, method="POST", body={"body": reply})
             _write_output({"should_run": "false"})
             return 0
         kv, _ = parse_kv_args(tokens)
@@ -125,14 +176,6 @@ def main() -> int:
             model = kv["model"]
         if kv.get("effort"):
             effort = kv["effort"]
-        pr_number = int(issue.get("number") or 0)
-        if comment.get("id"):
-            gh_api(
-                f"repos/{repo}/issues/comments/{comment['id']}/reactions",
-                token,
-                method="POST",
-                body={"content": "eyes"},
-            )
     else:
         _write_output({"should_run": "false"})
         return 0

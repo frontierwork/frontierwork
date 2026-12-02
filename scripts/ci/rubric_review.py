@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -306,17 +307,37 @@ def review_proposal(
     return result
 
 
+def encode_discord_state(state: dict) -> str:
+    raw = json.dumps(state, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def decode_discord_state(encoded: str) -> dict:
+    if not encoded:
+        return {}
+    try:
+        raw = base64.urlsafe_b64decode(encoded.encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
 def render_proposal_comment(
     result: dict,
     *,
     discord_msg_id: str = "",
     discord_thread_id: str = "",
+    discord_state: dict | None = None,
     run_url: str = "",
 ) -> str:
     marker = "<!-- frontierwork-proposal-review -->"
     discord_marker = ""
     if discord_msg_id:
         discord_marker = f"\n<!-- frontierwork-discord:msg={discord_msg_id}:thread={discord_thread_id} -->"
+    state_marker = ""
+    if discord_state:
+        state_marker = f"\n<!-- frontierwork-discord-state:{encode_discord_state(discord_state)} -->"
     decision = result.get("decision", "Unavailable")
     badge = DECISION_BADGES.get(decision, decision)
     track = result.get("track", "unknown")
@@ -343,7 +364,7 @@ def render_proposal_comment(
     coi_line += " <sub>advisory — from author disclosure; maintainer decides</sub>"
 
     lines = [
-        marker + discord_marker,
+        marker + discord_marker + state_marker,
         "### FrontierWork Proposal Pre-Screen",
         "",
         f"**Signal**: {badge} · **Confidence**: `{confidence}` · **Track**: `{track}` · **Domain**: {domain}",

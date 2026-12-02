@@ -38,6 +38,8 @@ Commands must appear on their own line (not inside code fences, blockquotes, or 
 
 | Command | Effect |
 |---|---|
+| `/assign @user` (or `/assign domain @user`) | Verifies `@user` has `write`/`maintain`/`admin` access, adds them as a GitHub Assignee for Stage 1 screening, notifies them in comments (with `/approve` / `/decline` authority), and updates the Discord Forum thread in place without overwriting the pre-screen summary. When an optional `reviewer-pool.yml` is added under `.github/`, bare `/assign` or `/assign domain` auto-picks the least-loaded eligible reviewer. |
+| `/unassign @user` | Removes `@user` from GitHub Assignees and updates the Discord Forum thread in place. |
 | `/review` | Re-runs the LLM pre-screen after author clarifications and updates both the GitHub sticky comment and the Discord Forum thread in place. Optional overrides: `/review provider=openai model=gpt-6.2-astra`. |
 | `/approve` (or `/approve @engineer`) | Reacts with a rocket, adds `proposal:accepted`, posts the Track A or Track B onboarding card (tagging `@engineer` if provided), and updates the Discord Forum thread to **Approved**. |
 | `/decline <optional reason>` | Adds `proposal:closed`, posts a courteous closing note with your reason, closes the Issue, and updates the Discord Forum thread to **Declined**. |
@@ -54,7 +56,8 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
    - When `data.json` is present, confirm remote Hugging Face `manifest.json` SHA-256 parity on `frontierwork/frontierwork-data` (PR `refs/pr/<N>` or contributor staging repo).
 2. **Confirm static CI (`check.yml`) is green**:
    - Verifies all 79+ static rules (`frontierwork check`), schema validation, secret scanning, and unit tests.
-3. **Run automated implementation rubric review**:
+3. **Assign reviewers & run automated implementation rubric review**:
+   - Comment `/assign @reviewer1 @reviewer2` (or `/assign domain @alice` / `/assign technical @bob`) to verify eligibility, add GitHub Assignees, and send formal GitHub Review Requests (`/unassign @user` removes them).
    - Comment `/review` on the PR to run Harbor rubric checks (`pr-rubric-review.yml`) against [`rubrics/task-implementation.toml`](rubrics/task-implementation.toml) and [`rubrics/check-prompt.txt`](rubrics/check-prompt.txt).
    - Optional overrides: `/review effort=high` or `/review agent=terminus-2 model=openai/gpt-6.2-sol`.
    - Treat the `PASS` / `FAIL` table as a fast first-pass audit—never rubber-stamp on a green LLM check alone.

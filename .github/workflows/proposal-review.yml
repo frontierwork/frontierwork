@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: >-
-    ${{ (github.event_name == 'issue_comment' && !(contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline')))
+    ${{ (github.event_name == 'issue_comment' && !(contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline') || contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign')))
         && format('proposal-noop-{0}', github.run_id)
         || format('proposal-review-{0}', github.event.issue.number || github.event.inputs.issue_number || github.run_id) }}
   cancel-in-progress: false
@@ -40,7 +40,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'task-proposal'))
-      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'task-proposal') && (contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline')))
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'task-proposal') && (contains(github.event.comment.body, '/review') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/decline') || contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

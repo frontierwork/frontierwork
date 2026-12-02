@@ -31,6 +31,7 @@ discord_notify = _load_ci("discord_notify")
 pr_overview = _load_ci("pr_overview")
 pr_review_gate = _load_ci("pr_review_gate")
 render_harbor_check = _load_ci("render_harbor_check")
+reviewer_assign = _load_ci("reviewer_assign")
 rubric_review = _load_ci("rubric_review")
 run_harbor_check = _load_ci("run_harbor_check")
 
@@ -309,6 +310,114 @@ class PrToolingTest(unittest.TestCase):
             p.parent.mkdir(parents=True)
             p.write_text("{}", encoding="utf-8")
             self.assertEqual(render_harbor_check.find_report_file(Path(td)), p)
+
+
+class ReviewerAssignTest(unittest.TestCase):
+    def test_parse_assign_args_and_slots(self):
+        self.assertEqual(reviewer_assign.parse_assign_args(["@Dcx-swjtu"]), ("", ["Dcx-swjtu"]))
+        self.assertEqual(
+            reviewer_assign.parse_assign_args(["domain", "@Alice", "@bob", "@alice"]),
+            ("domain", ["Alice", "bob"]),
+        )
+        self.assertEqual(reviewer_assign.parse_assign_args(["technical"]), ("technical", []))
+
+    def test_assign_checks_eligibility_and_skips_pr_author(self):
+        calls = []
+
+        def fake_gh(endpoint, token, method="GET", body=None, **kwargs):
+            calls.append((method, endpoint, body))
+            if endpoint.endswith("/collaborators/alice/permission"):
+                return 200, {"permission": "write"}
+            if endpoint.endswith("/collaborators/author1/permission"):
+                return 200, {"permission": "admin"}
+            if endpoint.endswith("/collaborators/stranger/permission"):
+                return 200, {"permission": "read"}
+            if method == "GET" and endpoint.endswith("/issues/9"):
+                return 200, {"assignees": [{"login": "alice"}, {"login": "author1"}]}
+            return 201, {}
+
+        with mock.patch.object(reviewer_assign, "gh_api", side_effect=fake_gh), mock.patch.object(
+            common, "gh_api", side_effect=fake_gh
+        ):
+            res = reviewer_assign.assign_reviewers(
+                "frontierwork/frontierwork",
+                9,
+                ["alice", "author1", "stranger"],
+                is_pr=True,
+                author_login="author1",
+                slot="technical",
+                token="tok",
+            )
+        self.assertEqual(res["assigned"], ["alice", "author1"])
+        self.assertEqual(res["rejected"], ["stranger"])
+        self.assertEqual(res["skipped_self"], ["author1"])
+        review_posts = [b for m, ep, b in calls if m == "POST" and ep.endswith("/requested_reviewers")]
+        self.assertEqual(review_posts, [{"reviewers": ["alice"]}])
+        msg = reviewer_assign.render_assign_comment(res, is_pr=True, actor="Jeffjeno")
+        self.assertIn("@alice", msg)
+        self.assertIn("@stranger", msg)
+        self.assertIn("@author1", msg)
+
+    def test_pool_loading_and_least_loaded_pick(self):
+        yaml_text = (
+            "reviewers_by_domain:\n"
+            "  computing: [alice, bob]\n"
+            "reviewers_technical:\n"
+            "  - carol\n"
+            "reviewers_final: [dave]\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            pool_file = Path(td) / "reviewer-pool.yml"
+            pool_file.write_text(yaml_text, encoding="utf-8")
+
+            def fake_gh(endpoint, token, method="GET", body=None, **kwargs):
+                if "/permission" in endpoint:
+                    return 200, {"permission": "write"}
+                if "assignee=alice" in endpoint:
+                    return 200, [{"number": 1}, {"number": 2}]
+                if "assignee=bob" in endpoint:
+                    return 200, [{"number": 3}]
+                return 200, []
+
+            with mock.patch.object(reviewer_assign, "gh_api", side_effect=fake_gh), mock.patch.object(
+                common, "gh_api", side_effect=fake_gh
+            ):
+                picked = reviewer_assign.pick_from_pool(
+                    "frontierwork/frontierwork",
+                    slot="domain",
+                    domain_hint="Computing",
+                    exclude=set(),
+                    token="tok",
+                    pool_path=pool_file,
+                )
+        self.assertEqual(picked, "bob")
+
+    def test_discord_state_roundtrip_and_assigned_embed_field(self):
+        state = {
+            "decision": "Needs Clarification",
+            "track": "track-a",
+            "domain": "Computing",
+            "summary": "Real slime extension.",
+            "author_fit": "🟢 **Direct**",
+            "coi": "**None Disclosed**",
+            "highlights": ["Clarify CPU mocks."],
+        }
+        encoded = rubric_review.encode_discord_state(state)
+        self.assertEqual(rubric_review.decode_discord_state(encoded), state)
+        embed = discord_notify.build_embed_payload(
+            issue_number=2,
+            title="Slime CUA RL",
+            url="https://github.com/frontierwork/frontierwork/issues/2",
+            decision="Needs Clarification",
+            track="track-a",
+            domain="Computing",
+            summary="Real slime extension.",
+            author_fit="🟢 **Direct**",
+            coi="**None Disclosed**",
+            assigned_reviewers=["Dcx-swjtu"],
+        )["embeds"][0]
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        self.assertEqual(fields["Assigned Reviewer"], "@Dcx-swjtu")
 
 
 if __name__ == "__main__":

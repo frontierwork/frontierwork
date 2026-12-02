@@ -61,10 +61,12 @@ Model defaults live in `.github/llm-config.yml` (three decoupled stages: `propos
 Commands are strictly restricted to repository collaborators with `write`, `maintain`, or `admin` access. Commands inside Markdown code blocks, blockquotes, or inline backticks are ignored.
 
 - **On a `task-proposal` Issue**:
+  - `/assign @user` (or `/assign domain @user`, `/unassign @user`): verify eligibility (`write`/`maintain`/`admin`), update GitHub Assignees for Stage 1 screening, and update the Discord Forum thread in place (forward-compatible with an optional future `reviewer-pool.yml`).
   - `/review` (or `/review provider=openai model=gpt-6.2-astra`): re-run proposal pre-screen and update both the GitHub sticky comment and the Discord Forum thread in place.
   - `/approve` (or `/approve @engineer`): add `proposal:accepted`, update Discord thread status, and post the tailored Track A or Track B next-steps guide.
   - `/decline <optional reason>`: add `proposal:closed`, update Discord thread status, post a courteous closing message, and close the issue.
 - **On a Task Pull Request**:
+  - `/assign @user` (or `/assign technical @user`, `/unassign @user`): verify eligibility, update GitHub Assignees, and send formal PR Review Requests without starting Harbor `review`.
   - `/review` (or `/review effort=high`, `/review agent=terminus-2 model=openai/gpt-6.2-sol`): run Harbor implementation rubric audit (`rubrics/task-implementation.toml`).
 
 ## 4. Server-Side Dynamic Verification & Trajectory Analysis
