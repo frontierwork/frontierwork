@@ -12,7 +12,7 @@ from . import agents, data, packages, rules, spec, sync, text
 
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
-    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md",
+    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "REVIEWING.md", "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md", "doc", "examples", "frontierwork", "images",
     "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
@@ -25,6 +25,7 @@ DOCUMENTS = (
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
+    "REVIEWING.md",
     "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md",
     ".gemini/styleguide.md",
