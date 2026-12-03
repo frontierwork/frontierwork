@@ -548,6 +548,47 @@ class ProposalGateTest(unittest.TestCase):
         )
         self.assertEqual([p["number"] for p in fork], [7])
 
+    def test_backticked_proposal_and_hf_pr_ref_parsed(self):
+        files = [{"filename": "tasks/slime-cua-rl/task.toml", "status": "added"}]
+        ok, kind, msg, _ = self._run_case(
+            files,
+            "- Proposal issue: `#2`\n- Paired HF Pull Request: `refs/pr/3`\n",
+            {2: {"labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]}},
+        )
+        self.assertTrue(ok)
+        self.assertEqual(kind, "new task")
+        self.assertIn("Approved proposal `#2`", msg)
+
+        seen_urls = []
+
+        def fake_open(req, timeout=20):
+            seen_urls.append(req.full_url)
+            return _FakeResp({
+                "parts": {"environment/workspace": {"sha256": "a" * 64}},
+                "archives": {"runtime.tar.zst": {"bytes": 1024}},
+            })
+
+        hf_msg = pr_overview.check_hf_manifest(
+            "slime-cua-rl",
+            {"parts": {"environment/workspace": {"sha256": "a" * 64}}},
+            "- [x] Paired HF Pull Request on `frontierwork/frontierwork-data`: `refs/pr/3`",
+            "tok",
+            opener=fake_open,
+        )
+        self.assertIn("✅ Verified", hf_msg)
+        self.assertTrue(any("refs/pr/3" in u for u in seen_urls))
+
+    def test_harbor_job_config_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = run_harbor_check.write_job_config(root / "cfg.json", 3.0)
+            self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8"))["agent_setup_timeout_multiplier"], 3.0)
+            setup_out = root / "jobs" / "t1" / "agent" / "setup" / "stdout.txt"
+            setup_out.parent.mkdir(parents=True)
+            setup_out.write_text("Setting up npm...\n", encoding="utf-8")
+            diag = run_harbor_check.collect_trial_diagnostics(root / "jobs")
+            self.assertIn("Setting up npm", diag)
+
 
 if __name__ == "__main__":
     unittest.main()

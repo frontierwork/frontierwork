@@ -17,7 +17,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_quotes, upsert_sticky_comment
+from common import USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_blocks, upsert_sticky_comment
 
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
@@ -100,7 +100,7 @@ def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) ->
 
 
 def evaluate_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> tuple[bool, str]:
-    cleaned = strip_markdown_quotes(pr_body or "")
+    cleaned = strip_markdown_blocks(pr_body or "")
     nums: list[int] = []
     for match in ISSUE_REF_RE.finditer(cleaned):
         num = int(match.group(1))
@@ -141,7 +141,7 @@ def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> st
 
 
 def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
-    cleaned = strip_markdown_quotes(pr_body or "")
+    cleaned = strip_markdown_blocks(pr_body or "")
     rev_match = HF_PR_RE.search(cleaned)
     repo_match = HF_REPO_RE.search(cleaned)
     hf_repo = DEFAULT_HF_REPO
