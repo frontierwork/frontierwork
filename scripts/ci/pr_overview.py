@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -55,10 +56,22 @@ def _list_pr_files(repo: str, pr_number: int, token: str) -> list[dict]:
     return found
 
 
-def classify_pr(files: list[dict]) -> tuple[list[str], str, list[str]]:
+def existing_tasks_on_base(base_root: Path = REPO_ROOT) -> set[str]:
+    tasks_dir = base_root / "tasks"
+    if not tasks_dir.is_dir():
+        return set()
+    return {
+        p.name
+        for p in tasks_dir.iterdir()
+        if p.is_dir() and (p / "task.toml").is_file()
+    }
+
+
+def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) -> tuple[list[str], str, list[str]]:
     task_ids: set[str] = set()
     non_task = False
     added_task_toml: set[str] = set()
+    new_task_dirs: set[str] = set()
     for item in files:
         filename = str(item.get("filename") or "")
         status = str(item.get("status") or "")
@@ -68,12 +81,14 @@ def classify_pr(files: list[dict]) -> tuple[list[str], str, list[str]]:
             task_ids.add(tid)
             if filename == f"tasks/{tid}/task.toml" and status == "added":
                 added_task_toml.add(tid)
+            if existing_tasks is not None and tid not in existing_tasks:
+                new_task_dirs.add(tid)
         else:
             non_task = True
     sorted_tasks = sorted(task_ids)
     if not sorted_tasks:
         return [], "tooling/ci", ["tooling/ci"]
-    if added_task_toml:
+    if added_task_toml or new_task_dirs:
         labels = ["new task"]
         if non_task:
             labels.append("tooling/ci")
@@ -84,7 +99,7 @@ def classify_pr(files: list[dict]) -> tuple[list[str], str, list[str]]:
     return sorted_tasks, "task fix", labels
 
 
-def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> str:
+def evaluate_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> tuple[bool, str]:
     cleaned = strip_markdown_quotes(pr_body or "")
     nums: list[int] = []
     for match in ISSUE_REF_RE.finditer(cleaned):
@@ -93,23 +108,36 @@ def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> st
             nums.append(num)
     if not nums:
         if pr_kind == "new task":
-            return "⚠️ Missing `Proposal: #<issue>` reference in PR description"
-        return "— (not required for non-task PR)"
-    for num in nums[:5]:
+            return False, "❌ Blocked: missing `Proposal: #<issue>` reference in PR description"
+        return True, "— (not required for non-task PR)"
+    closed_candidate = 0
+    pending_candidate = 0
+    for num in nums[:8]:
         code, issue = gh_api(f"repos/{repo}/issues/{num}", token)
         if code != 200 or not isinstance(issue, dict) or issue.get("pull_request"):
             continue
         labels = {str(lbl.get("name", "")).lower() for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
         if pr_kind == "new task":
-            if "proposal:accepted" in labels:
-                return f"✅ Approved proposal `#{num}` (`proposal:accepted`)"
-            if "task-proposal" in labels:
-                return f"⚠️ Linked proposal `#{num}` is not labeled `proposal:accepted` yet"
+            if "proposal:accepted" in labels and "proposal:closed" not in labels:
+                return True, f"✅ Approved proposal `#{num}` (`proposal:accepted`)"
+            if "proposal:closed" in labels and not closed_candidate:
+                closed_candidate = num
+            elif "task-proposal" in labels and not pending_candidate:
+                pending_candidate = num
         else:
-            return f"✅ Linked issue `#{num}`"
+            return True, f"✅ Linked issue `#{num}`"
     if pr_kind == "new task":
-        return "⚠️ Referenced issue(s) are not an approved `task-proposal` (`proposal:accepted`)"
-    return "—"
+        if pending_candidate:
+            return False, f"❌ Blocked: linked proposal `#{pending_candidate}` is not labeled `proposal:accepted` yet"
+        if closed_candidate:
+            return False, f"❌ Blocked: linked proposal `#{closed_candidate}` is closed (`proposal:closed`)"
+        return False, "❌ Blocked: referenced issue(s) are not an approved `task-proposal` (`proposal:accepted`)"
+    return True, "—"
+
+
+def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> str:
+    _, msg = evaluate_proposal_link(repo, pr_body, pr_kind, token)
+    return msg
 
 
 def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
@@ -164,6 +192,7 @@ def render_overview_markdown(
     head_sha: str,
     proposal_status: str,
     task_rows: list[dict],
+    proposal_ok: bool = True,
 ) -> str:
     lines = [
         OVERVIEW_MARKER,
@@ -172,6 +201,13 @@ def render_overview_markdown(
         f"**Kind**: `{pr_kind}` · **Commit**: `{head_sha[:7]}` · **Proposal**: {proposal_status}",
         "",
     ]
+    if pr_kind == "new task" and not proposal_ok:
+        lines.extend([
+            "> **Merge blocked by `proposal-gate`**: New task PRs require an approved Proposal Issue (`proposal:accepted`). "
+            "Submit a proposal via the intake form first, wait for `/approve`, then add `Proposal: #<issue>` to this PR description "
+            "(editing the PR description automatically re-runs the gate).",
+            "",
+        ])
     if not task_rows:
         lines.append("No `tasks/<task-id>/` changes detected in this PR.")
         return "\n".join(lines) + "\n"
@@ -260,6 +296,22 @@ def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token
     return row
 
 
+def _set_waiting_label(repo: str, pr_number: int, target: str, token: str) -> None:
+    code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+    current = set()
+    if code == 200 and isinstance(issue, dict):
+        current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
+    for name in ("waiting on reviewer", "waiting on author", "ready"):
+        if name != target and name in current:
+            gh_api(
+                f"repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(name, safe='')}",
+                token,
+                method="DELETE",
+            )
+    if target not in current:
+        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
+
+
 def main() -> int:
     token = os.environ.get("GH_TOKEN", "").strip()
     hf_token = os.environ.get("HF_TOKEN", "").strip()
@@ -272,24 +324,32 @@ def main() -> int:
     pr = event.get("pull_request") or {}
     if not pr:
         return 0
+    action = str(event.get("action") or "")
     pr_number = int(pr["number"])
     head_sha = str((pr.get("head") or {}).get("sha") or "")
     pr_body = str(pr.get("body") or "")
 
     files = _list_pr_files(repo, pr_number, token)
-    task_ids, pr_kind, labels = classify_pr(files)
+    existing = existing_tasks_on_base(REPO_ROOT)
+    task_ids, pr_kind, labels = classify_pr(files, existing_tasks=existing)
     if labels:
         gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
     if not task_ids:
         return 0
 
-    proposal_status = check_proposal_link(repo, pr_body, pr_kind, token)
+    proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token)
+    if pr_kind == "new task" and not pr.get("draft"):
+        if not proposal_ok:
+            _set_waiting_label(repo, pr_number, "waiting on author", token)
+        elif action == "edited":
+            _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
     task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
     body = render_overview_markdown(
         pr_kind=pr_kind,
         head_sha=head_sha,
         proposal_status=proposal_status,
         task_rows=task_rows,
+        proposal_ok=proposal_ok,
     )
     upsert_sticky_comment(repo, pr_number, OVERVIEW_MARKER, body, token)
     return 0

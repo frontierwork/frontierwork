@@ -54,8 +54,9 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
    - Confirm `task.toml` metadata (`field`, `difficulty`, `interface`, `release = "candidate"`).
    - Confirm the linked Proposal `#N` exists and carries `proposal:accepted`.
    - When `data.json` is present, confirm remote Hugging Face `manifest.json` SHA-256 parity on `frontierwork/frontierwork-data` (PR `refs/pr/<N>` or contributor staging repo).
-2. **Confirm static CI (`check.yml`) is green**:
-   - Verifies all 79+ static rules (`frontierwork check`), schema validation, secret scanning, and unit tests.
+2. **Confirm required CI checks are green (`check.yml` & `proposal-gate.yml`)**:
+   - `check` verifies all 79+ static rules (`frontierwork check`), schema validation, secret scanning, and unit tests.
+   - `proposal-gate` enforces that every `new task` PR (regardless of author role) links an approved `proposal:accepted` Proposal Issue; `tooling/ci` and `task fix` PRs pass without a proposal.
 3. **Assign reviewers & run automated implementation rubric review**:
    - Comment `/assign @reviewer1 @reviewer2` (or `/assign domain @alice` / `/assign technical @bob`) to verify eligibility, add GitHub Assignees, and send formal GitHub Review Requests (`/unassign @user` removes them).
    - Comment `/review` on the PR to run Harbor rubric checks (`pr-rubric-review.yml`) against [`rubrics/task-implementation.toml`](rubrics/task-implementation.toml) and [`rubrics/check-prompt.txt`](rubrics/check-prompt.txt).

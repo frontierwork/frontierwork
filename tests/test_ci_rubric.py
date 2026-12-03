@@ -30,6 +30,7 @@ common = _load_ci("common")
 discord_notify = _load_ci("discord_notify")
 pr_overview = _load_ci("pr_overview")
 pr_review_gate = _load_ci("pr_review_gate")
+proposal_gate = _load_ci("proposal_gate")
 render_harbor_check = _load_ci("render_harbor_check")
 reviewer_assign = _load_ci("reviewer_assign")
 rubric_review = _load_ci("rubric_review")
@@ -418,6 +419,90 @@ class ReviewerAssignTest(unittest.TestCase):
         )["embeds"][0]
         fields = {f["name"]: f["value"] for f in embed["fields"]}
         self.assertEqual(fields["Assigned Reviewer"], "@Dcx-swjtu")
+
+
+class ProposalGateTest(unittest.TestCase):
+    def _run_case(self, files, pr_body, issues_map, existing_tasks=None):
+        existing = existing_tasks if existing_tasks is not None else set()
+
+        def fake_gh(endpoint, token, method="GET", body=None, **kwargs):
+            if "/pulls/7/files" in endpoint:
+                return 200, files
+            for num, payload in issues_map.items():
+                if endpoint.endswith(f"/issues/{num}"):
+                    return 200, payload
+            return 404, {"message": "Not Found"}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            for tid in existing:
+                p = base / "tasks" / tid / "task.toml"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("", encoding="utf-8")
+            with mock.patch.object(pr_overview, "gh_api", side_effect=fake_gh):
+                return proposal_gate.run_gate(
+                    repo="frontierwork/frontierwork",
+                    pr_number=7,
+                    pr_body=pr_body,
+                    token="tok",
+                    base_root=base,
+                )
+
+    def test_blocks_new_task_without_approved_proposal(self):
+        files = [{"filename": "tasks/demo-new/task.toml", "status": "added"}]
+        ok, kind, msg, _ = self._run_case(files, "No proposal link here.", {})
+        self.assertFalse(ok)
+        self.assertEqual(kind, "new task")
+        self.assertIn("Blocked", msg)
+
+        ok2, _, msg2, _ = self._run_case(
+            files,
+            "Proposal: #4",
+            {4: {"labels": [{"name": "task-proposal"}, {"name": "track-a"}]}},
+        )
+        self.assertFalse(ok2)
+        self.assertIn("not labeled `proposal:accepted`", msg2)
+
+        ok3, _, msg3, _ = self._run_case(
+            files,
+            "Proposal: #4",
+            {4: {"labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}, {"name": "proposal:closed"}]}},
+        )
+        self.assertFalse(ok3)
+        self.assertIn("closed", msg3)
+
+    def test_blocks_sneaky_new_task_folder_without_task_toml(self):
+        files = [{"filename": "tasks/sneaky-task/instruction.md", "status": "added"}]
+        ok, kind, _, _ = self._run_case(files, "Just a tooling fix", {}, existing_tasks={"existing-task"})
+        self.assertFalse(ok)
+        self.assertEqual(kind, "new task")
+
+    def test_allows_new_task_with_approved_proposal(self):
+        files = [{"filename": "tasks/slime-cua-rl/task.toml", "status": "added"}]
+        ok, kind, msg, _ = self._run_case(
+            files,
+            "Proposal: #2",
+            {2: {"labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]}},
+        )
+        self.assertTrue(ok)
+        self.assertEqual(kind, "new task")
+        self.assertIn("Approved proposal `#2`", msg)
+
+    def test_allows_framework_bugfix_and_existing_task_fix_without_proposal(self):
+        bug_files = [{"filename": "frontierwork/cli.py", "status": "modified"}]
+        ok, kind, _, _ = self._run_case(bug_files, "Fixes CLI bug.", {})
+        self.assertTrue(ok)
+        self.assertEqual(kind, "tooling/ci")
+
+        fix_files = [{"filename": "tasks/existing-task/tests/checks.py", "status": "modified"}]
+        ok2, kind2, _, _ = self._run_case(
+            fix_files,
+            "Fixes false negative in existing task.",
+            {},
+            existing_tasks={"existing-task"},
+        )
+        self.assertTrue(ok2)
+        self.assertEqual(kind2, "task fix")
 
 
 if __name__ == "__main__":
