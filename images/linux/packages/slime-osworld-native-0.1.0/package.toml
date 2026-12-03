@@ -1,0 +1,11 @@
+description = "Offline OSWorld controller, native evaluators, English OCR and desktop media dependencies for the slime CUA runtime"
+platforms = ["linux/arm64"]
+provides = ["slime-playwright"]
+
+[[download]]
+url = "https://github.com/JaidedAI/EasyOCR/releases/download/pre-v1.1.6/craft_mlt_25k.zip"
+sha256 = "8dc6a1c703a89ed56308ef742d26ebd45c656248cbbbda6e7fe60e569f873e65"
+
+[[download]]
+url = "https://github.com/JaidedAI/EasyOCR/releases/download/v1.3/english_g2.zip"
+sha256 = "1b5eaebf1c062de6205560c97ffcfa8dc0e6f413c340e8adc5cfc57e159f61ff"

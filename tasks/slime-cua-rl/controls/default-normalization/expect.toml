@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Rewards go through slime's default per-sample normalization, so the steps of one episode get different advantages."
+fails = ["dapo-relative-signal"]

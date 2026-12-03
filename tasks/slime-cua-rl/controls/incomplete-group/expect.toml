@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "An episode whose desktop was lost is left out of its group, but the group still reaches training with the episodes that remain instead of being refilled to a full group."
+fails = ["dapo-groups"]

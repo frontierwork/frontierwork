@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Episodes run and train, but the desktops they allocated are never closed."
+fails = ["desktops-released"]

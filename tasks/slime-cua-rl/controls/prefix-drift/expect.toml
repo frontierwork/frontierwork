@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "The training sequence carries one leading special token the prompt sent to the engine did not have."
+fails = ["trained-tokens"]

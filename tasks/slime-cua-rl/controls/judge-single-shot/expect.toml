@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "The judge is asked once; an uncertain answer is never followed by a probe of the desktop."
+fails = ["judge-probes-uncertain"]
