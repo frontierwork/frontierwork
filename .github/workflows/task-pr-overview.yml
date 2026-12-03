@@ -1,8 +1,10 @@
 name: Task PR Overview
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
+  workflow_run:
+    workflows:
+      - Proposal Gate
+    types: [completed]
 
 permissions:
   contents: read
@@ -10,7 +12,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-overview-${{ github.event.pull_request.number }}
+  group: pr-overview-${{ github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:

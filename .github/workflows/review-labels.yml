@@ -1,8 +1,6 @@
 name: Review Labels
 
 on:
-  pull_request_target:
-    types: [opened, ready_for_review, reopened, synchronize, converted_to_draft]
   pull_request_review:
     types: [submitted]
   workflow_run:

@@ -14,6 +14,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from common import (
     ensure_canary,
+    extract_proposer_handle,
     gh_api,
     is_maintainer,
     parse_kv_args,
@@ -155,12 +156,14 @@ def _run_screen(
         )
         new_msg_id = discord_res.get("message_id") or msg_id
         new_thread_id = discord_res.get("thread_id") or thread_id
+        proposer = extract_proposer_handle(body)
         comment_md = rubric_review.render_proposal_comment(
             result,
             discord_msg_id=new_msg_id,
             discord_thread_id=new_thread_id,
             discord_state=discord_state,
             run_url=run_url,
+            proposer=proposer,
         )
         upsert_sticky_comment(repo, issue_number, STICKY_MARKER, scrub_secrets(comment_md, secrets_to_scrub), token)
         return 0
@@ -204,7 +207,10 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
     _remove_label(repo, issue_number, "proposal:revise", token)
     _remove_label(repo, issue_number, "proposal:closed", token)
 
-    comment_body = ensure_canary(rubric_review.render_approval_comment(track, issue_number, repo, assignee))
+    proposer = extract_proposer_handle(body)
+    comment_body = ensure_canary(
+        rubric_review.render_approval_comment(track, issue_number, repo, assignee, proposer=proposer)
+    )
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
 
     _, msg_id, thread_id, saved = _find_sticky_state(repo, issue_number, token)
@@ -241,7 +247,8 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
     _remove_label(repo, issue_number, "proposal:accepted", token)
     _remove_label(repo, issue_number, "proposal:revise", token)
 
-    comment_body = ensure_canary(rubric_review.render_decline_comment(reason))
+    proposer = extract_proposer_handle(body)
+    comment_body = ensure_canary(rubric_review.render_decline_comment(reason, proposer=proposer))
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
     gh_api(f"repos/{repo}/issues/{issue_number}", token, method="PATCH", body={"state": "closed"})
 
@@ -281,9 +288,9 @@ def _handle_assign(repo: str, issue: dict, tokens: list[str], actor: str, token:
     pool_missing = False
     if not targets:
         exclude = set(_issue_assignees(issue))
-        proposer_match = re.search(r"\*\*Proposer GitHub:\*\*\s*@([A-Za-z0-9-]+)", body)
-        if proposer_match:
-            exclude.add(proposer_match.group(1))
+        proposer = extract_proposer_handle(body).lstrip("@")
+        if proposer:
+            exclude.add(proposer)
         picked = reviewer_assign.pick_from_pool(
             repo,
             slot=slot or "domain",

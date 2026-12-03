@@ -330,6 +330,7 @@ def render_proposal_comment(
     discord_thread_id: str = "",
     discord_state: dict | None = None,
     run_url: str = "",
+    proposer: str = "",
 ) -> str:
     marker = "<!-- frontierwork-proposal-review -->"
     discord_marker = ""
@@ -414,6 +415,8 @@ def render_proposal_comment(
             "",
         ])
 
+    if proposer:
+        lines.extend([f"cc {proposer}", ""])
     footer_bits = [
         "Automated advisory pre-screen (final decision is made by maintainers via `/approve`, `/decline`, or `/review`).",
     ]
@@ -446,8 +449,15 @@ def render_unavailable_comment(
     )
 
 
-def render_approval_comment(track: str, issue_number: int, repo: str, assignee: str = "") -> str:
+def render_approval_comment(
+    track: str,
+    issue_number: int,
+    repo: str,
+    assignee: str = "",
+    proposer: str = "",
+) -> str:
     mention = f" (paired contact: {assignee})" if assignee else ""
+    cc_line = f"\ncc {proposer}\n" if proposer else ""
     if track == "track-b":
         return (
             f"### ✅ Proposal Approved — Track B (Domain Expert Co-Creation){mention}\n\n"
@@ -463,6 +473,7 @@ def render_approval_comment(track: str, issue_number: int, repo: str, assignee: 
             "   - Optional: your **finished project directory** so the paired engineer can build the reference run and independent controls.\n"
             "3. Your paired Core Contributor will build the container environment, deterministic checks, admission controls, and paired HF/GitHub PRs, then invite you for a short **Final QC** before merge.\n\n"
             "Questions? Reach us anytime on [Discord](https://discord.gg/Jt4mNxtAAn) (`#fw-tasks`) or `jeffzhizhouw@hkust-gz.edu.cn`.\n"
+            f"{cc_line}"
         )
     repo_name = repo.split("/")[-1]
     return (
@@ -492,11 +503,13 @@ def render_approval_comment(track: str, issue_number: int, repo: str, assignee: 
         "   Record the printed `refs/pr/<N>` in your GitHub PR template.\n"
         f"4. **Push to your fork and open one Pull Request** against `{repo}` `main` with `[metadata].release = \"candidate\"`, reference **`Proposal: #{issue_number}`**, and complete `.github/PULL_REQUEST_TEMPLATE.md`.\n\n"
         "Questions? Ask anytime in [Discord](https://discord.gg/Jt4mNxtAAn) (`#fw-tasks`).\n"
+        f"{cc_line}"
     )
 
 
-def render_decline_comment(reason: str = "") -> str:
+def render_decline_comment(reason: str = "", proposer: str = "") -> str:
     detail = f"\n\n**Maintainer note**: {reason.strip()}" if reason.strip() else ""
+    cc_line = f"\ncc {proposer}\n" if proposer else ""
     return (
         "### Proposal Closed (`proposal:closed`)\n\n"
         "Thank you for taking the time to submit this proposal to FrontierWork. "
@@ -505,6 +518,7 @@ def render_decline_comment(reason: str = "") -> str:
         "You are welcome to refine the scope or submit another real-work case anytime via the "
         "[Proposal Form](https://docs.google.com/forms/d/e/1FAIpQLSfYVkxSUfSPRWY8sJmqRAjJ5DlL884aD0Esafmyvp1_GbOtCw/viewform) "
         "or discuss ideas first in [Discord](https://discord.gg/Jt4mNxtAAn) (`#fw-tasks`).\n"
+        f"{cc_line}"
     )
 
 

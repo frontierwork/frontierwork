@@ -17,7 +17,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import USER_AGENT, gh_api, strip_markdown_quotes, upsert_sticky_comment
+from common import USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_quotes, upsert_sticky_comment
 
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
@@ -312,19 +312,7 @@ def _set_waiting_label(repo: str, pr_number: int, target: str, token: str) -> No
         gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
 
 
-def main() -> int:
-    token = os.environ.get("GH_TOKEN", "").strip()
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
-    if not token or not repo or not event_path:
-        print("Missing GH_TOKEN, GITHUB_REPOSITORY, or GITHUB_EVENT_PATH", file=sys.stderr)
-        return 1
-    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-    pr = event.get("pull_request") or {}
-    if not pr:
-        return 0
-    action = str(event.get("action") or "")
+def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) -> None:
     pr_number = int(pr["number"])
     head_sha = str((pr.get("head") or {}).get("sha") or "")
     pr_body = str(pr.get("body") or "")
@@ -335,14 +323,19 @@ def main() -> int:
     if labels:
         gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
     if not task_ids:
-        return 0
+        return
 
     proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token)
     if pr_kind == "new task" and not pr.get("draft"):
         if not proposal_ok:
             _set_waiting_label(repo, pr_number, "waiting on author", token)
-        elif action == "edited":
-            _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
+        else:
+            code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+            current = set()
+            if code == 200 and isinstance(issue, dict):
+                current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
+            if "ready" not in current and (action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})):
+                _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
     task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
     body = render_overview_markdown(
         pr_kind=pr_kind,
@@ -352,6 +345,28 @@ def main() -> int:
         proposal_ok=proposal_ok,
     )
     upsert_sticky_comment(repo, pr_number, OVERVIEW_MARKER, body, token)
+
+
+def main() -> int:
+    token = os.environ.get("GH_TOKEN", "").strip()
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not token or not repo or not event_path:
+        print("Missing GH_TOKEN, GITHUB_REPOSITORY, or GITHUB_EVENT_PATH", file=sys.stderr)
+        return 1
+    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    if event_name == "workflow_run":
+        wf = event.get("workflow_run") or {}
+        for pr in resolve_workflow_run_prs(repo, wf, token):
+            _process_pr(repo, pr, action="workflow_run", token=token, hf_token=hf_token)
+        return 0
+    pr = event.get("pull_request") or {}
+    if not pr:
+        return 0
+    action = str(event.get("action") or "")
+    _process_pr(repo, pr, action=action, token=token, hf_token=hf_token)
     return 0
 
 

@@ -19,6 +19,51 @@ USER_AGENT = "FrontierWork-CI/1.0 (+https://github.com/frontierwork/frontierwork
 FENCE_RE = re.compile(r"(?m)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.S)
 QUOTE_RE = re.compile(r"(?m)^[ \t]*>.*$")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+PROPOSER_RE = re.compile(r"(?im)^\s*-\s*\*\*Proposer GitHub:\*\*\s*`?@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)`?\s*$")
+INVALID_HANDLES = frozenset({"none", "n/a", "na", "null", "unknown", "tbd"})
+
+
+def extract_proposer_handle(body: str) -> str:
+    match = PROPOSER_RE.search(body or "")
+    if not match:
+        return ""
+    handle = match.group(1).strip()
+    if not handle or handle.lower() in INVALID_HANDLES:
+        return ""
+    return f"@{handle}"
+
+
+def resolve_workflow_run_prs(repo: str, wf: dict, token: str, api_fn=None) -> list[dict]:
+    call = api_fn or gh_api
+    found: list[dict] = []
+    seen: set[int] = set()
+    for item in (wf.get("pull_requests") or []):
+        if not isinstance(item, dict):
+            continue
+        num = int(item.get("number") or 0)
+        if num <= 0 or num in seen:
+            continue
+        seen.add(num)
+        code, pr = call(f"repos/{repo}/pulls/{num}", token)
+        if code == 200 and isinstance(pr, dict) and pr.get("state") == "open":
+            found.append(pr)
+    if found:
+        return found
+    head_sha = str(wf.get("head_sha") or "").strip()
+    if not head_sha:
+        return []
+    code, pulls = call(f"repos/{repo}/pulls?state=open&per_page=100", token)
+    if code != 200 or not isinstance(pulls, list):
+        return []
+    for pr in pulls:
+        if not isinstance(pr, dict):
+            continue
+        if str((pr.get("head") or {}).get("sha") or "") == head_sha:
+            num = int(pr.get("number") or 0)
+            if num > 0 and num not in seen:
+                seen.add(num)
+                found.append(pr)
+    return found
 
 
 def strip_markdown_quotes(text: str) -> str:

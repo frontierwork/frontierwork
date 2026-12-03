@@ -10,7 +10,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import CANARY_GUID, ensure_canary, gh_api
+from common import CANARY_GUID, ensure_canary, gh_api, resolve_workflow_run_prs
 
 
 def _stamp_endpoint(endpoint: str, body: str, token: str, method: str = "PATCH", field: str = "body") -> bool:
@@ -64,10 +64,11 @@ def main() -> int:
         issue = event.get("issue") or {}
         if issue.get("number"):
             _stamp_endpoint(f"repos/{repo}/issues/{issue['number']}", str(issue.get("body") or ""), token)
-    elif event_name == "pull_request_target":
-        pr = event.get("pull_request") or {}
-        if pr.get("number"):
-            _stamp_endpoint(f"repos/{repo}/pulls/{pr['number']}", str(pr.get("body") or ""), token)
+    elif event_name == "workflow_run":
+        wf = event.get("workflow_run") or {}
+        for pr in resolve_workflow_run_prs(repo, wf, token):
+            if pr.get("number"):
+                _stamp_endpoint(f"repos/{repo}/pulls/{pr['number']}", str(pr.get("body") or ""), token)
     elif event_name == "issue_comment":
         comment = event.get("comment") or {}
         if comment.get("id"):

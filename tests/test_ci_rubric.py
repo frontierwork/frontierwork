@@ -504,6 +504,50 @@ class ProposalGateTest(unittest.TestCase):
         self.assertTrue(ok2)
         self.assertEqual(kind2, "task fix")
 
+    def test_proposer_handle_extraction_and_cc_rendering(self):
+        body = "### Metadata\n- **Proposer GitHub:** @Phoenix-Sun77\n"
+        self.assertEqual(common.extract_proposer_handle(body), "@Phoenix-Sun77")
+        self.assertEqual(common.extract_proposer_handle("- **Proposer GitHub:** Phoenix-Sun77\n"), "@Phoenix-Sun77")
+        self.assertEqual(common.extract_proposer_handle("- **Proposer GitHub:** N/A\n"), "")
+        self.assertEqual(common.extract_proposer_handle("No metadata here"), "")
+
+        approve_md = rubric_review.render_approval_comment("track-b", 5, "frontierwork/frontierwork", "@Jeffjeno", proposer="@Phoenix-Sun77")
+        self.assertIn("cc @Phoenix-Sun77", approve_md)
+        decline_md = rubric_review.render_decline_comment("Needs real data", proposer="@Phoenix-Sun77")
+        self.assertIn("cc @Phoenix-Sun77", decline_md)
+        prescreen_md = rubric_review.render_proposal_comment(
+            {"decision": "Accept", "track": "track-b", "domain": "Electronics", "confidence": "high", "summary": "Good."},
+            proposer="@Phoenix-Sun77",
+        )
+        self.assertIn("cc @Phoenix-Sun77", prescreen_md)
+
+    def test_resolve_workflow_run_prs_handles_fork_sha_fallback(self):
+        def fake_api(endpoint, token, **kwargs):
+            if endpoint == "repos/frontierwork/frontierwork/pulls?state=open&per_page=100":
+                return 200, [
+                    {"number": 7, "state": "open", "head": {"sha": "abc123"}},
+                    {"number": 8, "state": "open", "head": {"sha": "def456"}},
+                ]
+            if endpoint == "repos/frontierwork/frontierwork/pulls/9":
+                return 200, {"number": 9, "state": "open", "head": {"sha": "ghi789"}}
+            return 404, {}
+
+        direct = common.resolve_workflow_run_prs(
+            "frontierwork/frontierwork",
+            {"pull_requests": [{"number": 9}], "head_sha": "ghi789"},
+            "tok",
+            api_fn=fake_api,
+        )
+        self.assertEqual([p["number"] for p in direct], [9])
+
+        fork = common.resolve_workflow_run_prs(
+            "frontierwork/frontierwork",
+            {"pull_requests": [], "head_sha": "abc123"},
+            "tok",
+            api_fn=fake_api,
+        )
+        self.assertEqual([p["number"] for p in fork], [7])
+
 
 if __name__ == "__main__":
     unittest.main()
