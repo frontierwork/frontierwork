@@ -576,7 +576,7 @@ class ProposalGateTest(unittest.TestCase):
             opener=fake_open,
         )
         self.assertIn("✅ Verified", hf_msg)
-        self.assertTrue(any("refs/pr/3" in u for u in seen_urls))
+        self.assertTrue(any("refs%2Fpr%2F3" in u for u in seen_urls))
 
     def test_harbor_job_config_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as td:
