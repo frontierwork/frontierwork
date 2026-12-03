@@ -153,7 +153,7 @@ def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str
         if cand != "frontierwork/frontierwork" and not cand.startswith("<"):
             hf_repo = cand
 
-    url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='/')}/{task_id}/manifest.json"
+    url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/manifest.json"
     headers = {"User-Agent": USER_AGENT}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
