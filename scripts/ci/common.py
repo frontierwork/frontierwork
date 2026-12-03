@@ -66,9 +66,14 @@ def resolve_workflow_run_prs(repo: str, wf: dict, token: str, api_fn=None) -> li
     return found
 
 
-def strip_markdown_quotes(text: str) -> str:
+def strip_markdown_blocks(text: str) -> str:
     cleaned = FENCE_RE.sub("", text or "")
     cleaned = QUOTE_RE.sub("", cleaned)
+    return cleaned
+
+
+def strip_markdown_quotes(text: str) -> str:
+    cleaned = strip_markdown_blocks(text)
     cleaned = INLINE_CODE_RE.sub("", cleaned)
     return cleaned
 
