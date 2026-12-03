@@ -11,7 +11,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import gh_api, is_maintainer
+from common import gh_api, is_maintainer, resolve_workflow_run_prs
 
 STATE_LABELS = ("waiting on reviewer", "waiting on author", "ready")
 
@@ -71,18 +71,23 @@ def main() -> int:
     if event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
         conclusion = str(wf.get("conclusion") or "").lower()
-        prs = wf.get("pull_requests") or []
-        if not prs:
-            return 0
-        for item in prs:
-            pr_number = int(item.get("number") or 0)
+        for pr in resolve_workflow_run_prs(repo, wf, token):
+            pr_number = int(pr.get("number") or 0)
             if pr_number <= 0:
                 continue
-            code, pr = gh_api(f"repos/{repo}/pulls/{pr_number}", token)
-            if code != 200 or not isinstance(pr, dict) or pr.get("draft") or pr.get("state") != "open":
+            if pr.get("draft"):
+                _set_state_label(repo, pr_number, None, token)
                 continue
             if conclusion in ("failure", "timed_out"):
                 _set_state_label(repo, pr_number, "waiting on author", token)
+            elif conclusion == "success":
+                current = {
+                    str(lbl.get("name", ""))
+                    for lbl in (pr.get("labels") or [])
+                    if isinstance(lbl, dict)
+                }
+                if not (current & set(STATE_LABELS)):
+                    _set_state_label(repo, pr_number, "waiting on reviewer", token)
         return 0
 
     return 0
