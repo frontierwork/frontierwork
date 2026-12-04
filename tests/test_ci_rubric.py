@@ -32,6 +32,7 @@ pr_overview = _load_ci("pr_overview")
 pr_review_gate = _load_ci("pr_review_gate")
 proposal_gate = _load_ci("proposal_gate")
 render_harbor_check = _load_ci("render_harbor_check")
+review_labels = _load_ci("review_labels")
 reviewer_assign = _load_ci("reviewer_assign")
 rubric_review = _load_ci("rubric_review")
 run_harbor_check = _load_ci("run_harbor_check")
@@ -604,6 +605,55 @@ class ProposalGateTest(unittest.TestCase):
 
         rubric = tomllib.loads((repo_root / "rubrics" / "task-implementation.toml").read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(rubric.get("criteria", [])), 8)
+
+    def test_review_labels_task_only_and_clear_on_close(self):
+        calls = []
+        current_labels = {11: ["tooling/ci"], 7: ["new task"], 12: ["new task", "waiting on reviewer"]}
+
+        def fake_api(path, token, method="GET", body=None):
+            calls.append((method, path, body))
+            if method == "GET" and "/issues/" in path:
+                num = int(path.rsplit("/", 1)[-1])
+                return 200, {"labels": [{"name": lbl} for lbl in current_labels.get(num, [])]}
+            return 200, {}
+
+        def fake_files(repo, pr_number, token):
+            if pr_number == 11:
+                return [{"filename": "rubrics/check-prompt.txt", "status": "modified"}]
+            return [{"filename": "tasks/slime-cua-rl/task.toml", "status": "added"}]
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success"}},
+            "tok",
+            api_fn=fake_api,
+            list_files_fn=fake_files,
+            resolve_prs_fn=lambda r, wf, t: [{"number": 11, "state": "open", "draft": False, "labels": []}],
+        )
+        self.assertEqual(calls, [])
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success"}},
+            "tok",
+            api_fn=fake_api,
+            list_files_fn=fake_files,
+            resolve_prs_fn=lambda r, wf, t: [{"number": 7, "state": "open", "draft": False, "labels": []}],
+        )
+        self.assertTrue(any(m == "POST" and b == {"labels": ["waiting on reviewer"]} for m, _, b in calls))
+
+        calls.clear()
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "pull_request_target",
+            {"action": "closed", "pull_request": {"number": 12, "state": "closed", "draft": False}},
+            "tok",
+            api_fn=fake_api,
+            list_files_fn=fake_files,
+        )
+        self.assertTrue(any(m == "DELETE" and "waiting%20on%20reviewer" in p for m, p, _ in calls))
 
 
 if __name__ == "__main__":

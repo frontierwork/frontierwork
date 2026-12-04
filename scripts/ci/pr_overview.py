@@ -326,7 +326,8 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
         return
 
     proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token)
-    if pr_kind == "new task" and not pr.get("draft"):
+    pr_open = str(pr.get("state") or "open").lower() == "open"
+    if pr_kind == "new task" and pr_open and not pr.get("draft"):
         if not proposal_ok:
             _set_waiting_label(repo, pr_number, "waiting on author", token)
         else:

@@ -1,6 +1,8 @@
 name: Review Labels
 
 on:
+  pull_request_target:
+    types: [closed]
   pull_request_review:
     types: [submitted]
   workflow_run:
