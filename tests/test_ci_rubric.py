@@ -589,6 +589,22 @@ class ProposalGateTest(unittest.TestCase):
             diag = run_harbor_check.collect_trial_diagnostics(root / "jobs")
             self.assertIn("Setting up npm", diag)
 
+    def test_rubric_prompt_and_toml_valid(self):
+        import tomllib
+
+        repo_root = Path(__file__).resolve().parents[1]
+        prompt = (repo_root / "rubrics" / "check-prompt.txt").read_text(encoding="utf-8")
+        rendered = prompt.format(
+            task_path="tasks/example",
+            file_tree="task.toml",
+            criteria_guidance="Guidance block",
+        )
+        self.assertIn("tasks/example", rendered)
+        self.assertIn("Guidance block", rendered)
+
+        rubric = tomllib.loads((repo_root / "rubrics" / "task-implementation.toml").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(rubric.get("criteria", [])), 8)
+
 
 if __name__ == "__main__":
     unittest.main()
