@@ -1,0 +1,19 @@
+description = "Eclipse SUMO 1.19.0 with pinned Python geographic projection and spatial indexing libraries"
+platforms = ["linux/amd64"]
+provides = ["sumo", "duarouter", "netconvert"]
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/bb/5a/32f105f3bbb3bc090d7911c29b000320684073b91bb886f120f88deb1afe/eclipse_sumo-1.19.0-py2.py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+sha256 = "3ead5b777520d72639b81c81344f0d8a13888cfc4f667ca5a2a46f1cfb650378"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/b8/be/212882c450bba74fc8d7d35cbd57e4af84792f0a56194819d98106b075af/pyproj-3.7.2-cp312-cp312-manylinux_2_28_x86_64.whl"
+sha256 = "1edc34266c0c23ced85f95a1ee8b47c9035eae6aca5b6b340327250e8e281630"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/d1/75/e5d44be90525cd28503e7f836d077ae6663ec0687a13ba7810b4114b3668/rtree-1.4.1-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "12de4578f1b3381a93a655846900be4e3d5f4cd5e306b8b00aa77c1121dc7e8c"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/70/7d/9bc192684cea499815ff478dfcdc13835ddf401365057044fb721ec6bddb/certifi-2025.11.12-py3-none-any.whl"
+sha256 = "97de8790030bbd5c2d96b7ec782fc2f7820ef8dba6db909ccf95449f2d062d4b"
