@@ -13,7 +13,6 @@
 /controls/judge-reasks/files/
 /controls/judge-single-shot/files/
 /controls/judge-uncertain-rewarded/files/
-/controls/lookahead/files/
 /controls/no-close/files/
 /controls/no-dapo/files/
 /controls/no-pixels/files/
@@ -21,8 +20,8 @@
 /controls/prefix-drift/files/
 /controls/probe-evidence-dropped/files/
 /controls/probe-generic-criteria/files/
-/controls/renamed-driver/files/
 /controls/rerendered/files/
+/controls/standalone-cua/files/
 /controls/text-broken/files/
 /controls/text-only/files/
 /controls/wrong-screen-size/files/

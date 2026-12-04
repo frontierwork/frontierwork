@@ -1,4 +1,0 @@
-kind = "alternative"
-base = "none"
-note = "The reference pipeline launches through a differently named Python driver using slime’s public argument parser and checks the engine prompt length against its local vision processor. It calls the Holo3 probe endpoint directly and refills groups with episode retries disabled."
-fails = []

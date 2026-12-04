@@ -1,4 +1,0 @@
-kind = "alternative"
-base = "none"
-note = "The researcher's production route: the group filter fetches extra task groups ahead and aborts the engine's pending requests once the batch is full."
-fails = []

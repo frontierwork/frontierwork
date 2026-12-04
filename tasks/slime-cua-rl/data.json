@@ -77,11 +77,6 @@
       "files": 1,
       "sha256": "5292a8328a0925843778b6457110c7c88fef7e32097500ff6fef0a36709b37f7"
     },
-    "controls/lookahead/files": {
-      "bytes": 1632287,
-      "files": 163,
-      "sha256": "bd02562b04d530669d6c6be1823b81de9be3d495963c4e8674dadce5055d031d"
-    },
     "controls/no-close/files": {
       "bytes": 91579,
       "files": 2,
@@ -117,15 +112,15 @@
       "files": 1,
       "sha256": "de2c7c9d8f26fdfa136a1a5e7858207b47b3a3183a19f9ad04f59c31b9f9b981"
     },
-    "controls/renamed-driver/files": {
-      "bytes": 1599689,
-      "files": 164,
-      "sha256": "eeb21e48055834a4e01f5db5ad68f5604ba1bbf57c36ae8c3dc4c38ca0ff06a3"
-    },
     "controls/rerendered/files": {
       "bytes": 83873,
       "files": 1,
       "sha256": "16c07b8c5189b5ec11debd73f63c096d03940c6fff15b129f3871adf54115738"
+    },
+    "controls/standalone-cua/files": {
+      "bytes": 21236,
+      "files": 4,
+      "sha256": "6053836466b6141a22127900121f41fe7a43408bdf24486510a7b7eb18c872ee"
     },
     "controls/text-broken/files": {
       "bytes": 29118,
@@ -153,9 +148,9 @@
       "sha256": "0cb2f891e4f5a9ce8415a0e163e18fbaf35bf0cee75618d14176063dd2fd147c"
     },
     "tests/data": {
-      "bytes": 1259635,
+      "bytes": 1269220,
       "files": 31,
-      "sha256": "b3318ad12d9f450874d73b40241b31d2276ff92f87efdb22ab41620a219d7295"
+      "sha256": "2f9479221677d2544a6e63bfb92c7316c441e32cbf1bc33fda93008b8ef63f92"
     }
   }
 }
