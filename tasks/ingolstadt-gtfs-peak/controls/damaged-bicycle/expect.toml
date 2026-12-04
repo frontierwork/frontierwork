@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Removes the existing bicycle demand and truncates the city run; neither change is needed for transit."
+fails = ["original-inputs", "validation-runs", "bus-completion", "scheduled-stops", "vehicle-accounting"]
