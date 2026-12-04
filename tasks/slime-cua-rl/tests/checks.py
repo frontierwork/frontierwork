@@ -1223,6 +1223,61 @@ def action_history_matches(run, number, lease, text, before):
         blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", text, re.S)
         return len(blocks) == 1 and events_of(blocks[0]) == events
 
+    def trailing_parenthesized(text):
+        stripped_ = text.strip()
+        if not stripped_.endswith(")"):
+            return None
+        depth = 0
+        quote = None
+        for idx in range(len(stripped_) - 1, -1, -1):
+            ch = stripped_[idx]
+            if quote is not None:
+                if ch == quote:
+                    slashes = 0
+                    back = idx - 1
+                    while back >= 0 and stripped_[back] == "\\":
+                        slashes += 1
+                        back -= 1
+                    if slashes % 2 == 0:
+                        quote = None
+                continue
+            if ch in ("'", '"') and depth > 0:
+                slashes = 0
+                back = idx - 1
+                while back >= 0 and stripped_[back] == "\\":
+                    slashes += 1
+                    back -= 1
+                if slashes % 2 == 0:
+                    quote = ch
+                continue
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                depth -= 1
+                if depth == 0:
+                    return (stripped_[:idx].strip(), stripped_[idx + 1:-1].strip()) if idx > 0 else None
+        return None
+
+    def paired_matches(text, events, descriptions_):
+        if events is None or "<tool_call>" in text or "```" in text:
+            return False
+        split = trailing_parenthesized(text)
+        if split is None:
+            return False
+        prefix, inner = split
+        if len(inner) >= 2 and inner[0] == "`" and inner[-1] == "`":
+            inner = inner[1:-1].strip()
+        if not prefix or not inner:
+            return False
+        if not (events == described_events(inner) or structured_matches(inner, events)):
+            return False
+        if label(prefix) in descriptions_:
+            return True
+        prefix_events = described_events(prefix)
+        if prefix_events is not None and prefix_events != events:
+            return False
+        return not prefix.lstrip().startswith("{") and not re.search(r"\bpyautogui\.", prefix)
+
     pos = len(lines) - 1
     matched_actions = 0
     has_actions = any(kind == "action" for kind, _, _ in history)
@@ -1235,6 +1290,7 @@ def action_history_matches(run, number, lease, text, before):
             label(candidate) in descriptions_
             or "raw:" + " ".join(candidate.split()) in descriptions_
             or (events is not None and (events == described_events(candidate) or structured_matches(candidate, events)))
+            or paired_matches(candidate, events, descriptions_)
             for candidate in variants
         )
         if kind == "retry":
