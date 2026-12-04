@@ -1631,11 +1631,21 @@ def filtered_groups(run, trained, source):
     return filtered
 
 
+def excluded_uncertain_leases(run):
+    judged = verdicts(run)
+    return {
+        number
+        for number, rows in judged.items()
+        if number not in run["episodes"] and rows and rows[-1].get("status") == "uncertain"
+    }
+
+
 def dapo_full(run, source):
     require_episode_coverage(run)
     episode_group_ids_valid(run)
     tasks = groups(run)
     by_task, _ = task_non_failed_leases(run)
+    excluded_uncertain = excluded_uncertain_leases(run)
     need(sum(map(len, tasks.values())) == len(run["episodes"]), "a trained episode has no identifiable task group")
     need(len(tasks) == BATCH, "%d tasks reached training, the batch size is %d" % (len(tasks), BATCH))
     aggregate = None
@@ -1645,7 +1655,10 @@ def dapo_full(run, source):
         try:
             for task, members in tasks.items():
                 need(len(members) == PER_TASK, "task %s reached training with %d episodes, a full group holds %d" % (task, len(members), PER_TASK))
-                need(is_contiguous_slice(by_task.get(task, ()), members),
+                ordered = by_task.get(task, ())
+                if matched_source == "judge":
+                    ordered = [number for number in ordered if number not in excluded_uncertain]
+                need(is_contiguous_slice(ordered, members),
                      "task %s assembled its trained episodes across non-contiguous attempts" % task)
                 need(informative_group(values, members),
                      "task %s reached training although its observed %s outcomes do not differ" % (task, matched_source))
