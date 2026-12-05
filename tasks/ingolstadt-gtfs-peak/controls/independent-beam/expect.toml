@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "An independent raw-GTFS builder uses beam width 8 over stop candidates, distance plus geographic offset costs, and A-star with directed landmark bounds; it uses native global routes and a separate file layout without reference tools or buses."
