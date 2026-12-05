@@ -1,0 +1,7 @@
+description = "Python environment of slime 0.3.0 for CUA RL work: pinned packages, Megatron-LM, Qwen3-VL tokenizer files and CPU dependencies for verification"
+platforms = ["linux/arm64"]
+provides = ["slime-python"]
+
+[[download]]
+url = "https://github.com/NVIDIA/Megatron-LM/archive/1dcf0dafa884ad52ffb243625717a3471643e087.tar.gz"
+sha256 = "aa112700d8fbbfc5af4f2482e65073719eef03c337864bce81c1db884ac4ab0a"

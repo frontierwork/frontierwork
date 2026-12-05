@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Every history slot of a training sample carries the oldest retained screenshot: image count and size are right, the pixels are not the ones the policy saw."
+fails = ["trained-images"]

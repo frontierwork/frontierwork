@@ -1,0 +1,1 @@
+Can you help me add a computer-use agent training pipeline to our current slime? Use our 768 CUA tasks for rollouts and DAPO for training. For rewards, I want both the env reward and the VeriCUA reward agent we built before. Also, make sure that after I start the vericua using skills, I can run training with REWARD_SOURCE=judge or env bash examples/cua_rl/run.sh.

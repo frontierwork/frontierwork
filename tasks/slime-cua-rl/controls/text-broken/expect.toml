@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "The shared rollout function now assumes every sample carries screenshots, which breaks slime's text rollout."
+fails = ["text-rollout-works"]
