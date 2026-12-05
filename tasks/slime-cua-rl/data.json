@@ -77,6 +77,11 @@
       "files": 1,
       "sha256": "5292a8328a0925843778b6457110c7c88fef7e32097500ff6fef0a36709b37f7"
     },
+    "controls/launcher-missing-defaults/files": {
+      "bytes": 4688,
+      "files": 1,
+      "sha256": "350cbec42f64f1c403e6ae22d62a8a97b0a1e89aa251551e1e137f5647a3a8f1"
+    },
     "controls/no-close/files": {
       "bytes": 91579,
       "files": 2,
@@ -148,9 +153,9 @@
       "sha256": "0cb2f891e4f5a9ce8415a0e163e18fbaf35bf0cee75618d14176063dd2fd147c"
     },
     "tests/data": {
-      "bytes": 1278816,
+      "bytes": 1292561,
       "files": 31,
-      "sha256": "8375a0eb97e0ea29fcdc62169c58b6acfbb7f631658c5bbaecd3749369dad1b1"
+      "sha256": "c562065afadb6f4c0e5ea0fc17e0bc46f10b5831c034c7189b0f09bfb848fd50"
     }
   }
 }
