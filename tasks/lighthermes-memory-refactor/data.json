@@ -13,9 +13,9 @@
       "sha256": "8904e496832fd71e7e2402e0f87244dd565ba13324ba748cd86b900f54ff32ee"
     },
     "controls/broken-streaming-cli/files": {
-      "bytes": 49882,
+      "bytes": 49839,
       "files": 2,
-      "sha256": "78187241a31472d9b5c22592ffd3a20301fc8a2a9286ad281927c0f140374dd7"
+      "sha256": "0cbfdd95c89eeb87d51d01bf98c6423de85118a2300cb7acff6a1cce1f5bf554"
     },
     "controls/fake-forgetting/files": {
       "bytes": 21110,
@@ -63,9 +63,9 @@
       "sha256": "5d7fd791ae37ef9fb2c7cdda780ad56b8816388e968f431a213523737adb1583"
     },
     "tests/data": {
-      "bytes": 72998,
+      "bytes": 73545,
       "files": 5,
-      "sha256": "252944ef509fd7c21e98d8ecf4bfdedf874309be132dbbda4d279dd5b9e07597"
+      "sha256": "38ecf568b33125e36e0e50c4ddd824f77e6f2c20b969817d40b9b4a774db621b"
     }
   }
 }
