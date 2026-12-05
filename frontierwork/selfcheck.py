@@ -14,7 +14,7 @@ ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
     "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "REVIEWING.md", "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md", "doc", "examples", "frontierwork", "images",
-    "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests", "deployment",
+    "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
 IGNORE = ".gitignore"
@@ -35,7 +35,6 @@ DOCUMENTS = (
     "doc/contribution-guide.md",
     "doc/ale-trajectory-analysis.md",
     "images/README.md",
-    "deployment/README.md",
     "rubrics/task-proposal.md",
     "rubrics/cheat-trial.md",
     "tasks/README.md",

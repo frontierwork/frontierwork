@@ -1,10 +1,15 @@
 /controls/all-green/files/
 /controls/cached-model/files/
+/controls/coarse-step/files/
 /controls/damaged-bicycle/files/
 /controls/independent-beam/files/
+/controls/meso-cheat/files/
 /controls/missing-car/files/
 /controls/no-service/files/
+/controls/rebuild-scaled/files/
+/controls/red-light-runner/files/
 /controls/scaled-traffic/files/
+/controls/truncated-horizon/files/
 /controls/type-distribution/files/
 /environment/workspace/
 /solution/files/
