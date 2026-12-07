@@ -58,7 +58,7 @@ Store all API keys, custom relay URLs, and webhooks in **Settings -> Secrets and
 | `DISCORD_WEBHOOK_URL` | Repository | Optional | Discord Forum (or Text) channel webhook URL for FrontierWork Bot proposal, provider sign-off, `/confirm`, and `/land` cards |
 | `HF_TOKEN` | Repository | Optional | Optional read-only HF token (only needed if `frontierwork/frontierwork-data` is gated/private) |
 | `HF_WRITE_TOKEN` | Environment `production-land` | For `/land` with `data.json` | Hugging Face write token scoped to `frontierwork/frontierwork-data` (isolated inside GitHub Environment `production-land`; never exposed to forks or normal PR checks) |
-| `LAND_BOT_TOKEN` | Environment `production-land` | Recommended for `/land` | Fine-grained PAT or GitHub App token (`contents: write`, `pull_requests: write`) used by `.github/workflows/pr-land.yml` so pushing `[metadata].release = "admitted"` triggers `check` and `Proposal Gate` (GitHub Actions suppresses workflows triggered by default `GITHUB_TOKEN` pushes) |
+| `LAND_BOT_TOKEN` | Environment `production-land` | Recommended for `/land` | Fine-grained PAT (`Contents: Read and write`, `Pull requests: Read and write`, `Issues: Read and write`, `Actions: Read-only`, `Commit statuses: Read-only`) or GitHub App token used by `.github/workflows/pr-land.yml` so pushing `[metadata].release = "admitted"` triggers `check` and `Proposal Gate` (GitHub Actions suppresses workflows triggered by default `GITHUB_TOKEN` pushes; check runs are read via native `GITHUB_TOKEN` through `GH_CHECKS_TOKEN`) |
 
 To configure the `production-land` environment:
 

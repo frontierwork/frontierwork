@@ -489,6 +489,7 @@ def run_preflight(
     actor: str,
     token: str,
     *,
+    checks_token: str | None = None,
     dry_run: bool = False,
     hf_read_token: str = "",
     hf_write_token: str = "",
@@ -501,6 +502,7 @@ def run_preflight(
     fetch_file_fn=None,
     sleep_fn=time.sleep,
 ) -> dict:
+    eff_checks_token = (checks_token or "").strip() or token
     items: list[tuple[bool, str, str]] = []
     maint_fn = is_maintainer_fn or (lambda r, u, t: is_maintainer(r, u, t, api_fn=api_fn))
     land_fn = is_land_maintainer_fn or (lambda r, u, t: is_land_maintainer(r, u, t, api_fn=api_fn))
@@ -553,7 +555,7 @@ def run_preflight(
     items.append((up_to_date_ok, f"Up-to-date with `{base_ref}`", up_to_date_detail))
 
     if head_sha:
-        checks = evaluate_required_checks(repo, head_sha, token, api_fn=api_fn)
+        checks = evaluate_required_checks(repo, head_sha, eff_checks_token, api_fn=api_fn)
         for cname, cinfo in checks["checks"].items():
             items.append((
                 bool(cinfo["ok"]),
@@ -972,6 +974,7 @@ def execute_land(
     actor: str,
     token: str,
     *,
+    checks_token: str | None = None,
     dry_run: bool = False,
     hf_read_token: str = "",
     hf_write_token: str = "",
@@ -994,8 +997,10 @@ def execute_land(
     ci_timeout_s: float = 600.0,
     ci_poll_interval_s: float = 10.0,
 ) -> int:
+    eff_checks_token = (checks_token or "").strip() or token
     secrets_to_scrub = [
         token,
+        eff_checks_token,
         _git_auth_header(token) if token else "",
         base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii") if token else "",
         hf_read_token,
@@ -1016,6 +1021,7 @@ def execute_land(
         pr_number,
         actor,
         token,
+        checks_token=eff_checks_token,
         dry_run=dry_run,
         hf_read_token=hf_read_token,
         hf_write_token=hf_write_token,
@@ -1150,7 +1156,7 @@ def execute_land(
                 ci_ok, ci_msg = wait_for_required_checks(
                     repo,
                     merge_sha,
-                    token,
+                    eff_checks_token,
                     api_fn=api_fn,
                     sleep_fn=sleep_fn,
                     time_fn=time_fn,
@@ -1253,6 +1259,7 @@ def main(argv: list[str] | None = None) -> int:
     pr_number = int(os.environ.get("PR_NUMBER", "0").strip() or "0")
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
     actor = os.environ.get("LAND_ACTOR", "").strip()
+    checks_token = os.environ.get("GH_CHECKS_TOKEN", "").strip() or token
     hf_write_token = os.environ.get("HF_WRITE_TOKEN", "").strip()
     hf_read_token = os.environ.get("HF_TOKEN", "").strip()
     has_land_bot = os.environ.get("HAS_LAND_BOT_TOKEN", "true").strip().lower() != "false"
@@ -1265,6 +1272,7 @@ def main(argv: list[str] | None = None) -> int:
         pr_number,
         actor,
         token,
+        checks_token=checks_token,
         dry_run=dry_run,
         hf_read_token=hf_read_token,
         hf_write_token=hf_write_token,
