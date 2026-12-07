@@ -77,6 +77,21 @@ A reviewer judges a change by what it attaches, without reading every line.
   `skills/sync-data/SKILL.md` (never loose directories or direct pushes to
   `main` during review). Offline `check` cannot inspect remote HF datasets.
 
+## Branching & Landing (GitHub Flow)
+
+- Always branch short descriptive topic branches off `main` (`feat/<task-id>`,
+  `fix/<topic>`, `feat/tooling-...`); never create `develop`/`release` branches
+  (`main` stays always deployable, enforced by the `Protect main` ruleset:
+  squash-only, up-to-date, green `check` + `proposal-gate`, auto-delete
+  branches).
+- Push early and open PRs early (as draft when WIP) for CI feedback and
+  discussion; avoid force-pushing public PR branches once reviewers have
+  commented.
+- `tooling/ci` and `task fix` PRs (no `data.json`) squash-merge once `ready`
+  and green; `new task` PRs follow `APPROVE -> waiting on provider (Discord
+  sign-off) -> /confirm -> Maintainer /land` so HF `main`, metadata,
+  `release = "admitted"`, and GitHub squash-merge stay atomic.
+
 ## Code Review Rules
 
 These review rules apply to human reviewers and automated review bots (including

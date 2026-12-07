@@ -113,17 +113,11 @@ Before a `new task` PR can land, the task provider confirms the final commit (`h
 
 ## 5. Stage 3: Atomic Landing (`/land`, Maintainers Only)
 
-Do **not** click GitHub's raw **Merge** button directly on `new task` PRs carrying `data.json`. Once the PR is `ready`, up-to-date with `main`, and server replay (`admit --docker` + `check`) passed:
+`/land` (`.github/workflows/pr-land.yml`) is the single paved path for landing approved PRs—do **not** click GitHub's raw **Merge** button on `new task` PRs carrying `data.json`.
 
-1. Optionally run `/land --dry-run` on the PR to execute all read-only preflight checks (caller `maintain`/`admin`, mergeable & up-to-date with `main`, green `check` + `Proposal Gate`, `ready`, reviewer `APPROVED`, exact-SHA `/confirm` marker, and paired HF `manifest.json` SHA-256 parity) without mutating HF or GitHub.
-2. Run `/land` on the PR (or trigger `.github/workflows/pr-land.yml` via `workflow_dispatch`). The workflow atomically and idempotently:
-   1. Merges the paired HF PR (`refs/pr/<N>`) into `frontierwork/frontierwork-data` `main` (skipping cleanly if already merged with matching SHA-256; external staging repos must still be mirrored first via `skills/sync-data/sync.py mirror`).
-   2. Runs `python3 skills/sync-data/sync.py publish-meta --direct` to refresh the HF dataset card.
-   3. Re-verifies `manifest.json` on HF `main` against `data.json` SHA-256.
-   4. Flips `[metadata].release` from `"candidate"` to `"admitted"` in `tasks/<task-id>/task.toml` (if not already `"admitted"`), statically validates the task from trusted `main` via `python3 -m frontierwork validate` (never executing PR-branch code inside `production-land`), pushes to the PR branch, and waits for `check` + `Proposal Gate` to pass on the new SHA.
-   5. Squash-merges the GitHub PR with exact `sha` match (`match_head_commit`).
-   6. Posts the landed summary on GitHub and updates the linked Discord Forum thread to **Merged / Admitted**.
-3. For non-`new task` PRs (`tooling/ci`, `task fix` without `data.json`), `/land` runs preflights (`maintain`/`admin`, `ready`, green CI, up-to-date with `main`) and squash-merges cleanly.
+1. Confirm independent server replay (`admit --docker` + `check`) passed (and if data came from an external staging HF dataset rather than an official `refs/pr/<N>`, mirror it first via `skills/sync-data/sync.py mirror`).
+2. Optionally comment `/land --dry-run` for a read-only preflight report, then comment `/land` (or dispatch `.github/workflows/pr-land.yml`). The workflow enforces all preflights and executes the atomic HF merge, `publish-meta --direct`, `release = "admitted"` flip, CI wait, squash-merge, and Discord update (see [TASK_REVIEW_AUTOMATION.md](TASK_REVIEW_AUTOMATION.md) for the full runbook).
+3. **Fork push fallback**: If a fork PR disabled **Allow edits by maintainers**, `/land` pauses safely after HF Steps 1–3 and posts the 3-line command for the author to flip `release = "admitted"` and push; re-running `/land` after green CI finishes the merge idempotently.
 
 ## 6. Security, Leaks & Private Escalation
 
