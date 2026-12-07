@@ -1328,6 +1328,71 @@ class PrLandWorkflowTest(unittest.TestCase):
         self.assertIn("Part set mismatch", msg_extra)
         self.assertIn("extra: tests/data", msg_extra)
 
+    def test_pr_land_routes_check_runs_to_checks_token_and_mutations_to_land_token(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "pr-land.yml").read_text(encoding="utf-8")
+        self.assertIn("GH_CHECKS_TOKEN: ${{ secrets.GITHUB_TOKEN }}", wf_text)
+        self.assertIn("GH_TOKEN: ${{ secrets.LAND_BOT_TOKEN || secrets.GITHUB_TOKEN }}", wf_text)
+
+        h = self._make_land_harness()
+        land_tok = "land-bot-pat-token-val"
+        checks_tok = "native-gh-checks-token-val"
+        seen_tokens: list[tuple[str, str, str]] = []
+        push_tokens: list[str] = []
+
+        def tracking_api(path, tok, method="GET", body=None):
+            seen_tokens.append((method, path, tok))
+            if "/check-runs" in path and tok != checks_tok:
+                return 403, {"message": "Resource not accessible by personal access token"}
+            return h["api_fn"](path, tok, method=method, body=body)
+
+        def tracking_push(**kwargs):
+            push_tokens.append(kwargs["token"])
+            return h["push_admitted_fn"](**kwargs)
+
+        plan = pr_land.run_preflight(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            land_tok,
+            checks_token=checks_tok,
+            dry_run=True,
+            hf_write_token="test-hf-write-token",
+            api_fn=tracking_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(plan["ok"])
+
+        seen_tokens.clear()
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            land_tok,
+            checks_token=checks_tok,
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=tracking_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=tracking_push,
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc, 0)
+        check_run_calls = [(p, t) for _, p, t in seen_tokens if "/check-runs" in p]
+        self.assertEqual(len(check_run_calls), 2)
+        self.assertTrue(any(SHA_1 in p for p, _ in check_run_calls))
+        self.assertTrue(any(SHA_2 in p for p, _ in check_run_calls))
+        self.assertTrue(all(t == checks_tok for _, t in check_run_calls))
+        self.assertEqual(push_tokens, [land_tok])
+        merge_tokens = [t for m, p, t in seen_tokens if m == "PUT" and p.endswith("/pulls/18/merge")]
+        comment_tokens = [t for m, p, t in seen_tokens if m == "POST" and p.endswith("/issues/18/comments")]
+        self.assertEqual(merge_tokens, [land_tok])
+        self.assertEqual(comment_tokens, [land_tok])
+
 
 if __name__ == "__main__":
     unittest.main()
