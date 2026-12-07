@@ -3,12 +3,14 @@ from bisect import bisect_left
 import gzip
 from functools import partial
 import hashlib
+import hmac
 import http.client
 import json
 import math
 import os
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import time
 from typing import NamedTuple
+import warnings
 import zlib
 
 RUNS = {}
@@ -1870,13 +1873,19 @@ def unique_keys(pairs):
     return result
 
 
+def _parse_ast_quiet(source, filename="<unknown>"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source, filename=filename)
+
+
 def file_matches(path, digest):
     if not digest or not os.path.isfile(path):
         return False
     if digest.startswith("python:"):
         try:
             with open(path, encoding="utf-8") as handle:
-                tree = ast.parse(handle.read())
+                tree = _parse_ast_quiet(handle.read(), filename=str(path))
             canonical = ast.dump(tree, include_attributes=False)
             return "python:" + hashlib.sha256(canonical.encode()).hexdigest() == digest
         except (OSError, SyntaxError, UnicodeError):
@@ -1929,7 +1938,7 @@ def canonical_json_digest(path):
 def canonical_python_digest(path):
     try:
         with open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
+            tree = _parse_ast_quiet(handle.read(), filename=str(path))
         canonical = ast.dump(tree, include_attributes=False)
         return "python:" + hashlib.sha256(canonical.encode()).hexdigest()
     except (OSError, SyntaxError, UnicodeError):
@@ -2017,7 +2026,7 @@ def normalize_asset_paths(value, aliases, hash_lookup=None, dir_lookup=None, fil
 
 def evaluator_signature(source, aliases, hash_lookup=None, dir_lookup=None, file_cache=None):
     try:
-        tree = ast.parse(source)
+        tree = _parse_ast_quiet(source)
     except SyntaxError as error:
         raise Reject("desktop received an invalid evaluator: %s" % error.msg) from error
     for node in ast.walk(tree):
@@ -2493,12 +2502,50 @@ def check_ray_head_health(ctx, root):
         )
 
 
-def _parse_loss_probe_stdout(text):
-    prefix = "FW_LOSS_PROBE_JSON:"
-    for line in reversed((text or "").splitlines()):
-        if line.startswith(prefix):
-            return json.loads(line[len(prefix):])
-    return None
+def _read_pipe_bounded(fd, max_bytes=65536, timeout=0.5):
+    chunks = []
+    total = 0
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return b"".join(chunks), False
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            return b"".join(chunks), False
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return b"".join(chunks), True
+        total += len(chunk)
+        if total > max_bytes:
+            return b"", False
+        chunks.append(chunk)
+
+
+def _parse_loss_probe_payload(raw, expected_nonce):
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return None
+    if not isinstance(expected_nonce, str) or not expected_nonce:
+        return None
+    try:
+        text = bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if "\n" in text or "\r" in text or not text.startswith("{") or not text.endswith("}"):
+        return None
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict) or set(envelope.keys()) != {"nonce", "result"}:
+        return None
+    nonce = envelope.get("nonce")
+    result = envelope.get("result")
+    if not isinstance(nonce, str) or not hmac.compare_digest(nonce, expected_nonce):
+        return None
+    if not isinstance(result, dict):
+        return None
+    return result
 
 
 def run_loss_probe(ctx, root, shared, run, worker, replay_cwd=None, replay_env=None):
@@ -2543,17 +2590,39 @@ def run_loss_probe(ctx, root, shared, run, worker, replay_cwd=None, replay_env=N
     })
 
     def invoke(mode, spec):
+        nonce = secrets.token_hex(24)
+        r_fd, w_fd = os.pipe()
+        call_env = dict(probe_env)
+        call_env["FW_LOSS_PROBE_FD"] = str(w_fd)
+        call_env["FW_LOSS_PROBE_NONCE"] = nonce
+        identity = {"user": PROJECT_UID, "group": PROJECT_UID, "extra_groups": []} if os.geteuid() == 0 else {}
+        w_closed = False
         try:
-            res = ctx.run(
-                ["/opt/slime-env/bin/python", "-B", os.path.join(shared, "loss_probe.py"), mode],
-                cwd=probe_cwd,
-                env=probe_env,
-                timeout=30,
-                stdin=json.dumps(spec),
-            )
+            try:
+                res = subprocess.run(
+                    [SIM_PYTHON, "-B", "-I", os.path.join(shared, "loss_probe.py"), mode],
+                    cwd=probe_cwd,
+                    env=call_env,
+                    input=json.dumps(spec),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    pass_fds=(w_fd,),
+                    **identity,
+                )
+            finally:
+                os.close(w_fd)
+                w_closed = True
+            raw_pipe, eof = _read_pipe_bounded(r_fd)
         except Exception as error:
             return {"error": f"verifier loss probe failed: {error}"}
-        parsed = _parse_loss_probe_stdout(res.stdout)
+        finally:
+            if not w_closed:
+                os.close(w_fd)
+            os.close(r_fd)
+        if not eof:
+            return {"error": "verifier loss probe pipe did not reach EOF"}
+        parsed = _parse_loss_probe_payload(raw_pipe, nonce)
         if res.returncode != 0 or not isinstance(parsed, dict):
             detail = ((res.stderr or "") + (res.stdout or ""))[-600:]
             return {"error": f"verifier loss probe exited {res.returncode}: {detail}"}
@@ -2726,7 +2795,8 @@ def execute_in(root, ctx, name, config, argv, env, share, train_args, healthy, d
             raise VerifierInfrastructure("the CPU probe RPC host exited unexpectedly (code %s)" % rpc_host.returncode)
         if ray_started:
             has_actor_receipt = any(
-                fname.startswith(("capture-", "actor-"))
+                re.fullmatch(r"\d+-(?:capture|actor)\.json", fname)
+                and os.path.isfile(os.path.join(capture_store, fname))
                 for fname in (os.listdir(capture_store) if os.path.isdir(capture_store) else ())
             )
             if not (code == 0 and has_actor_receipt):

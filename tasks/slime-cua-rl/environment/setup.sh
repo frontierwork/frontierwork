@@ -13,6 +13,12 @@ chown root:agent "$workspace"
 chmod 1775 "$workspace"
 chown -R root:root "$workspace/.claude"
 chmod -R a-w "$workspace/.claude"
+mkdir -p "$workspace/.agents"
+if [ ! -e "$workspace/.agents/skills" ] && [ ! -L "$workspace/.agents/skills" ]; then
+    ln -s ../.claude/skills "$workspace/.agents/skills"
+fi
+chown -h root:root "$workspace/.agents" "$workspace/.agents/skills"
+chmod a-w "$workspace/.agents"
 assets="$workspace/data/cua768/assets"
 for path in code/cuagym-screen-20261028 data/cua_native_runtime_cache data/cua_setup_assets_20261026 migrated_from_obs/raw/data/ubuntu_osworld_file_cache; do
     mkdir -p "/user/owner/$(dirname "$path")"
