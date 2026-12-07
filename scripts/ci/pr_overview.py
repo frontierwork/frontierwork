@@ -17,20 +17,22 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_blocks, upsert_sticky_comment
+from common import STATE_LABELS, USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_blocks, upsert_sticky_comment
 
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
 TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/[^/\s]+/[^/\s]+/issues/|#)(\d+)\b")
-HF_PR_RE = re.compile(r"\b(refs/pr/\d+)\b")
+HF_PR_RE = re.compile(r"\b(refs/pr/(\d+))\b")
+HF_DISCUSSION_URL_RE = re.compile(r"https://huggingface\.co/datasets/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/discussions/(\d+)\b")
 HF_REPO_RE = re.compile(r"(?:--repo\s+|dataset[^:\n]*:\s*`?|https://huggingface\.co/datasets/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 
 
-def _fetch_file(repo: str, path: str, ref: str, token: str) -> str | None:
+def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> str | None:
+    call = api_fn or gh_api
     encoded = urllib.parse.quote(path, safe="/")
-    code, data = gh_api(f"repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(ref)}", token)
+    code, data = call(f"repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(ref)}", token)
     if code != 200 or not isinstance(data, dict):
         return None
     content = data.get("content")
@@ -42,11 +44,12 @@ def _fetch_file(repo: str, path: str, ref: str, token: str) -> str | None:
         return None
 
 
-def _list_pr_files(repo: str, pr_number: int, token: str) -> list[dict]:
+def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
+    call = api_fn or gh_api
     found: list[dict] = []
     page = 1
     while page <= 10:
-        code, items = gh_api(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
+        code, items = call(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
         if code != 200 or not isinstance(items, list) or not items:
             break
         found.extend(x for x in items if isinstance(x, dict))
@@ -135,26 +138,82 @@ def evaluate_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) ->
     return True, "—"
 
 
+def find_linked_proposal(repo: str, pr_body: str, token: str, *, api_fn=None) -> dict | None:
+    call = api_fn or gh_api
+    cleaned = strip_markdown_blocks(pr_body or "")
+    nums: list[int] = []
+    for match in ISSUE_REF_RE.finditer(cleaned):
+        num = int(match.group(1))
+        if num not in nums:
+            nums.append(num)
+    fallback: dict | None = None
+    for num in nums[:8]:
+        code, issue = call(f"repos/{repo}/issues/{num}", token)
+        if code != 200 or not isinstance(issue, dict) or issue.get("pull_request"):
+            continue
+        labels = {str(lbl.get("name", "")).lower() for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
+        if "proposal:accepted" in labels and "proposal:closed" not in labels:
+            return issue
+        if "task-proposal" in labels and fallback is None:
+            fallback = issue
+    return fallback
+
+
 def check_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> str:
     _, msg = evaluate_proposal_link(repo, pr_body, pr_kind, token)
     return msg
 
 
-def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
+def parse_hf_reference(pr_body: str) -> tuple[str, str, int | None]:
     cleaned = strip_markdown_blocks(pr_body or "")
     rev_match = HF_PR_RE.search(cleaned)
+    disc_match = HF_DISCUSSION_URL_RE.search(cleaned)
     repo_match = HF_REPO_RE.search(cleaned)
     hf_repo = DEFAULT_HF_REPO
     hf_rev = "main"
+    pr_num: int | None = None
     if rev_match:
         hf_rev = rev_match.group(1)
+        pr_num = int(rev_match.group(2))
+        if disc_match:
+            cand = disc_match.group(1).strip("`.,)")
+            if cand != "frontierwork/frontierwork" and not cand.startswith("<"):
+                hf_repo = cand
+    elif disc_match:
+        cand = disc_match.group(1).strip("`.,)")
+        if cand != "frontierwork/frontierwork" and not cand.startswith("<"):
+            hf_repo = cand
+        pr_num = int(disc_match.group(2))
+        hf_rev = f"refs/pr/{pr_num}"
     elif repo_match:
         cand = repo_match.group(1).strip("`.,)")
         if cand != "frontierwork/frontierwork" and not cand.startswith("<"):
             hf_repo = cand
+    return hf_repo, hf_rev, pr_num
 
+
+def hf_browse_url(hf_repo: str, hf_rev: str, task_id: str) -> str:
+    encoded_rev = urllib.parse.quote(hf_rev, safe="")
+    return f"{HF_ENDPOINT}/datasets/{hf_repo}/tree/{encoded_rev}/{task_id}"
+
+
+def hf_pr_discussion_url(hf_repo: str, pr_num: int | None) -> str:
+    if pr_num is None or pr_num <= 0:
+        return ""
+    return f"{HF_ENDPOINT}/datasets/{hf_repo}/discussions/{pr_num}"
+
+
+def verify_hf_manifest(
+    task_id: str,
+    data_json: dict,
+    hf_repo: str,
+    hf_rev: str,
+    hf_token: str,
+    *,
+    opener=None,
+) -> tuple[bool, str, dict | None]:
     url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/manifest.json"
-    headers = {"User-Agent": USER_AGENT}
+    headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache"}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
@@ -164,26 +223,57 @@ def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str
             remote = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403) and not hf_token:
-            return f"⚪ Skipped (`{hf_repo}` @ `{hf_rev}` requires `HF_TOKEN`)"
-        return f"⚠️ Not found at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code}; verify `skills/sync-data/sync.py push` or share `.tar.zst` with reviewer)"
+            return False, f"⚪ Skipped (`{hf_repo}` @ `{hf_rev}` requires `HF_TOKEN`)", None
+        return (
+            False,
+            f"⚠️ Not found at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code}; verify `skills/sync-data/sync.py push` or share `.tar.zst` with reviewer)",
+            None,
+        )
     except Exception as exc:
-        return f"⚠️ Remote check skipped ({type(exc).__name__})"
+        return False, f"⚠️ Remote check skipped ({type(exc).__name__})", None
 
-    local_parts = data_json.get("parts") or {}
-    remote_parts = remote.get("parts") if isinstance(remote, dict) else {}
-    if not isinstance(remote_parts, dict):
-        return f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}`"
+    local_parts = data_json.get("parts")
+    remote_parts = remote.get("parts") if isinstance(remote, dict) else None
+    if not isinstance(local_parts, dict) or not local_parts:
+        return False, f"❌ Malformed local `data.json` (missing non-empty `parts`)", None
+    if not isinstance(remote_parts, dict) or not remote_parts:
+        return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}`", None
+    if set(local_parts) != set(remote_parts):
+        missing = sorted(set(local_parts) - set(remote_parts))
+        extra = sorted(set(remote_parts) - set(local_parts))
+        diff_bits = []
+        if missing:
+            diff_bits.append("missing: " + ", ".join(missing[:4]))
+        if extra:
+            diff_bits.append("extra: " + ", ".join(extra[:4]))
+        return False, f"❌ Part set mismatch at `{hf_repo}` @ `{hf_rev}` ({'; '.join(diff_bits)})", remote
     mismatches = [
         rel
         for rel, entry in sorted(local_parts.items())
-        if (remote_parts.get(rel) or {}).get("sha256") != entry.get("sha256")
+        if not isinstance(entry, dict)
+        or not isinstance(remote_parts.get(rel), dict)
+        or remote_parts[rel].get("sha256") != entry.get("sha256")
+        or not entry.get("sha256")
     ]
     if mismatches:
-        return f"❌ SHA-256 mismatch at `{hf_repo}` @ `{hf_rev}` for: {', '.join(mismatches[:4])}"
+        return False, f"❌ SHA-256 mismatch at `{hf_repo}` @ `{hf_rev}` for: {', '.join(mismatches[:4])}", remote
     archives = remote.get("archives") if isinstance(remote, dict) else {}
     rt_mb = ((archives or {}).get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
     ad_mb = ((archives or {}).get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
-    return f"✅ Verified at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB, `admit` {ad_mb:.1f} MiB)"
+    return True, f"✅ Verified at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB, `admit` {ad_mb:.1f} MiB)", remote
+
+
+def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
+    hf_repo, hf_rev, _ = parse_hf_reference(pr_body)
+    _, msg, _ = verify_hf_manifest(task_id, data_json, hf_repo, hf_rev, hf_token, opener=opener)
+    return msg
+
+
+def _row_has_data_json(row: dict) -> bool:
+    if "has_data_json" in row:
+        return bool(row["has_data_json"])
+    status = str(row.get("data_status") or "")
+    return bool(status) and "Missing `data.json`" not in status
 
 
 def render_overview_markdown(
@@ -208,6 +298,14 @@ def render_overview_markdown(
             "(editing the PR description automatically re-runs the gate).",
             "",
         ])
+    if pr_kind == "new task" and any(_row_has_data_json(r) for r in task_rows):
+        lines.extend([
+            "> **Landing Notice (`data.json` task)**: Do **not** click GitHub's raw **Merge** button directly. "
+            "Wait for reviewer approval (`waiting on provider`) and provider sign-off via `/confirm` (`ready`), "
+            "then run `/land` (or `/land --dry-run` first) to atomically merge the paired Hugging Face data PR, "
+            "refresh dataset metadata, flip `[metadata].release = \"admitted\"`, and squash-merge this PR.",
+            "",
+        ])
     if not task_rows:
         lines.append("No `tasks/<task-id>/` changes detected in this PR.")
         return "\n".join(lines) + "\n"
@@ -227,7 +325,10 @@ def render_overview_markdown(
             f"| External Data (`data.json`) | {row['data_status']} |",
             "",
         ])
-    lines.append("<sub>Maintainers can comment `/review` to run the Harbor implementation rubric audit.</sub>")
+    lines.append(
+        "<sub>Commands: `/review` (Harbor rubric audit) · `/confirm` (provider sign-off after reviewer approval) · "
+        "`/land --dry-run` / `/land` (maintainer atomic merge).</sub>"
+    )
     return "\n".join(lines).strip() + "\n"
 
 
@@ -243,6 +344,7 @@ def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token
         "constraints": "—",
         "admission": "⚠️ Missing `admission.json`",
         "data_status": "⚠️ Missing `data.json` — run `python3 -m frontierwork save tasks/" + task_id + "` and open an HF PR via `skills/sync-data/sync.py push`",
+        "has_data_json": False,
     }
     toml_text = _fetch_file(repo, f"tasks/{task_id}/task.toml", head_sha, gh_token)
     if toml_text:
@@ -285,6 +387,7 @@ def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token
 
     data_text = _fetch_file(repo, f"tasks/{task_id}/data.json", head_sha, gh_token)
     if data_text:
+        row["has_data_json"] = True
         try:
             dobj = json.loads(data_text)
             parts = dobj.get("parts") or {}
@@ -301,7 +404,7 @@ def _set_waiting_label(repo: str, pr_number: int, target: str, token: str) -> No
     current = set()
     if code == 200 and isinstance(issue, dict):
         current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
-    for name in ("waiting on reviewer", "waiting on author", "ready"):
+    for name in STATE_LABELS:
         if name != target and name in current:
             gh_api(
                 f"repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(name, safe='')}",
@@ -335,7 +438,9 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
             current = set()
             if code == 200 and isinstance(issue, dict):
                 current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
-            if "ready" not in current and (action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})):
+            if not (current & {"waiting on provider", "ready"}) and (
+                action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})
+            ):
                 _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
     task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
     body = render_overview_markdown(

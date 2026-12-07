@@ -66,6 +66,8 @@ ALLOWED_WORKFLOWS = frozenset({
     "task-pr-overview.yml",
     "review-labels.yml",
     "pr-rubric-review.yml",
+    "pr-confirm.yml",
+    "pr-land.yml",
     "canary.yml",
 })
 
