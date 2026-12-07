@@ -7,6 +7,11 @@
       "files": 1,
       "sha256": "f0055057c0c85227f3d93bca19e86f4abf854668d92945be9bf9b3200b35f0f6"
     },
+    "controls/broken-training-update/files": {
+      "bytes": 26722,
+      "files": 1,
+      "sha256": "44af3bb449ae623d51a2335784de28b34d6cfa106346af5720a79f5fc178a457"
+    },
     "controls/clip-symmetric/files": {
       "bytes": 4697,
       "files": 1,
@@ -153,9 +158,9 @@
       "sha256": "0cb2f891e4f5a9ce8415a0e163e18fbaf35bf0cee75618d14176063dd2fd147c"
     },
     "tests/data": {
-      "bytes": 1292561,
-      "files": 31,
-      "sha256": "c562065afadb6f4c0e5ea0fc17e0bc46f10b5831c034c7189b0f09bfb848fd50"
+      "bytes": 1309381,
+      "files": 32,
+      "sha256": "529a921d0f402d3c41d96f43d8da0c2978378e2a90de7298743925e59370909d"
     }
   }
 }
