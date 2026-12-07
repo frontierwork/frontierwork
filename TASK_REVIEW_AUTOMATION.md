@@ -11,8 +11,10 @@ external data handoff, and Track B expert onboarding templates for
 | `.github/workflows/check.yml` | Auto on push & PR | Read-only `GITHUB_TOKEN` | Runs `python3 -m frontierwork check` (79+ static rules, schema checks, unit tests) |
 | `.github/workflows/proposal-gate.yml` | Auto on `pull_request` (`opened`, `synchronize`, `reopened`, `edited`) | Read-only `GITHUB_TOKEN` (checks out trusted `base_ref`) | Required status check (`proposal-gate`): fails merge for `new task` PRs without an approved `proposal:accepted` issue; allows `tooling/ci` and `task fix` PRs directly |
 | `.github/workflows/proposal-review.yml` | Auto 1x on new `task-proposal` issue; maintainer `/review`, `/approve`, `/decline`; `workflow_dispatch` | `FW_PROPOSAL_API_KEY`, optional `FW_PROPOSAL_BASE_URL`, optional `DISCORD_WEBHOOK_URL` | Runs `scripts/ci/rubric_review.py` against `rubrics/task-proposal.md`, posts sticky comment, creates/updates Discord Forum thread, and posts Track A/B onboarding cards on `/approve` |
-| `.github/workflows/task-pr-overview.yml` | Auto on `workflow_run` (`Proposal Gate` completed; Fork-PR safe, zero untrusted checkout) | `GITHUB_TOKEN`, optional read-only `HF_TOKEN` | Applies `new task` / `task fix` / `tooling/ci` labels and posts sticky card with `task.toml` metadata, Proposal link check, and remote HF `manifest.json` SHA-256 check |
-| `.github/workflows/review-labels.yml` | Auto on PR events, maintainer reviews, and `check` / `Proposal Gate` workflow completion | `GITHUB_TOKEN` only | Moves PR status among `waiting on reviewer`, `waiting on author`, and `ready` (marks `waiting on author` when `check` or `Proposal Gate` fails) |
+| `.github/workflows/task-pr-overview.yml` | Auto on `workflow_run` (`Proposal Gate` completed; Fork-PR safe, zero untrusted checkout) | `GITHUB_TOKEN`, optional read-only `HF_TOKEN` | Applies `new task` / `task fix` / `tooling/ci` labels, posts sticky card with `task.toml` metadata, Proposal link check, remote HF `manifest.json` SHA-256 check, and a prominent `/confirm` + `/land` notice for `new task` PRs with `data.json` |
+| `.github/workflows/review-labels.yml` | Auto on PR lifecycle (`pull_request_target`), maintainer reviews, and `check` / `Proposal Gate` completion | `GITHUB_TOKEN`, optional `DISCORD_WEBHOOK_URL` (on `pull_request_review` only) | Runs the 4-state label machine (`waiting on reviewer`, `waiting on author`, `waiting on provider`, `ready`), records exact-SHA sign-off markers, posts Provider Final Sign-Off cards to Discord on `new task` approval, and resets stale state on `synchronize` / CI failure |
+| `.github/workflows/pr-confirm.yml` | PR comment `/confirm` (optional `--by <provider_name>`) | `GITHUB_TOKEN`, optional `DISCORD_WEBHOOK_URL` | Verifies caller authorization (PR author, linked Proposal author, or `write`/`maintain`/`admin`), checks open/non-draft/approved/green CI, stamps exact-SHA confirmation marker, sets `ready`, and updates the linked Discord Forum thread |
+| `.github/workflows/pr-land.yml` | PR comment `/land` or `/land --dry-run`, or `workflow_dispatch` (`pr_number`, `dry_run`) | Two-job gate (`maintain`/`admin`) -> GitHub Environment `production-land` (`HF_WRITE_TOKEN`, optional `LAND_BOT_TOKEN`, optional `DISCORD_WEBHOOK_URL`) | Runs read-only preflight checks (`--dry-run` stops here), then atomically merges HF PR, runs `publish-meta --direct`, verifies HF `main` SHA-256, flips `[metadata].release = "admitted"`, waits for green CI, squash-merges with exact `sha` match, and updates GitHub + Discord |
 | `.github/workflows/pr-rubric-review.yml` | Maintainer `/review` comment on PR, or `workflow_dispatch` | `FW_PR_API_KEY` (fallback `FW_PROPOSAL_API_KEY`), optional `FW_PR_BASE_URL` | Sparse-checkouts `tasks/`, runs `harbor check` with `rubrics/task-implementation.toml` and `rubrics/check-prompt.txt`, scrubs secrets, and posts sticky `PASS`/`FAIL` report |
 | `.github/workflows/canary.yml` | Auto on issues, PRs, comments, reviews; `workflow_dispatch` backfill | `GITHUB_TOKEN` only | Prepends invisible anti-contamination canary marker when absent |
 
@@ -35,40 +37,53 @@ for spec in \
   "tooling/ci|BFD4F2|Harness, image, docs, or CI change" \
   "waiting on reviewer|FBCA04|Awaiting maintainer review" \
   "waiting on author|E99695|Awaiting contributor updates or fixes" \
-  "ready|0E8A16|Approved by maintainer and ready to merge"
+  "waiting on provider|5319E7|Reviewer-approved new task awaiting provider /confirm sign-off" \
+  "ready|0E8A16|Approved and confirmed; ready for maintainer /land merge"
 do
   IFS='|' read -r name color desc <<< "$spec"
   gh label create "$name" --repo frontierwork/frontierwork --color "$color" --description "$desc" --force
 done
 ```
 
-### Configure Secrets & Model Config
+### Configure Secrets, `production-land` Environment & Model Config
 
 Store all API keys, custom relay URLs, and webhooks in **Settings -> Secrets and variables -> Actions -> Secrets** (never in plain Variables or repository files, so Actions masks every value in logs):
 
-| Secret | Required | Purpose |
-|---|---|---|
-| `FW_PROPOSAL_API_KEY` | For proposal review | API key for Stage 1 proposal pre-screening (`claude-opus-5-5` by default) |
-| `FW_PROPOSAL_BASE_URL` | Optional (relay) | Custom endpoint base URL for Stage 1 (leave unset for direct official API) |
-| `FW_PR_API_KEY` | Optional | API key for Stage 2 PR `/review` (`codex` + `gpt-6.2-astra`; falls back to `FW_PROPOSAL_API_KEY` if unset) |
-| `FW_PR_BASE_URL` | Optional (relay) | Custom endpoint base URL for Stage 2 (falls back to `FW_PROPOSAL_BASE_URL` if unset) |
-| `DISCORD_WEBHOOK_URL` | Optional | Discord Forum (or Text) channel webhook URL for FrontierWork Bot proposal cards |
-| `HF_TOKEN` | Optional | Optional HF token (only needed if `frontierwork/frontierwork-data` is gated/private; public HF datasets require no token for `manifest.json` verification) |
+| Secret | Scope | Required | Purpose |
+|---|---|---|---|
+| `FW_PROPOSAL_API_KEY` | Repository | For proposal review | API key for Stage 1 proposal pre-screening (`claude-opus-5-5` by default) |
+| `FW_PROPOSAL_BASE_URL` | Repository | Optional (relay) | Custom endpoint base URL for Stage 1 (leave unset for direct official API) |
+| `FW_PR_API_KEY` | Repository | Optional | API key for Stage 2 PR `/review` (`codex` + `gpt-6.2-astra`; falls back to `FW_PROPOSAL_API_KEY` if unset) |
+| `FW_PR_BASE_URL` | Repository | Optional (relay) | Custom endpoint base URL for Stage 2 (falls back to `FW_PROPOSAL_BASE_URL` if unset) |
+| `DISCORD_WEBHOOK_URL` | Repository | Optional | Discord Forum (or Text) channel webhook URL for FrontierWork Bot proposal, provider sign-off, `/confirm`, and `/land` cards |
+| `HF_TOKEN` | Repository | Optional | Optional read-only HF token (only needed if `frontierwork/frontierwork-data` is gated/private) |
+| `HF_WRITE_TOKEN` | Environment `production-land` | For `/land` with `data.json` | Hugging Face write token scoped to `frontierwork/frontierwork-data` (isolated inside GitHub Environment `production-land`; never exposed to forks or normal PR checks) |
+| `LAND_BOT_TOKEN` | Environment `production-land` | Recommended for `/land` | Fine-grained PAT or GitHub App token (`contents: write`, `pull_requests: write`) used by `.github/workflows/pr-land.yml` so pushing `[metadata].release = "admitted"` triggers `check` and `Proposal Gate` (GitHub Actions suppresses workflows triggered by default `GITHUB_TOKEN` pushes) |
+
+To configure the `production-land` environment:
+
+1. Open **Settings -> Environments -> New environment** and name it `production-land`.
+2. Under **Deployment branches and tags**, restrict deployments to `Selected branches` (`main`).
+3. Add `HF_WRITE_TOKEN` (and recommended `LAND_BOT_TOKEN`) as **Environment secrets**.
+4. Note on branch protection: if "Dismiss stale pull request approvals when new commits are pushed" is enabled on `main`, either flip `release = "admitted"` before the final approval or leave stale-approval dismissal disabled when relying on `/land` to push the metadata-only `release` commit.
 
 Model defaults live in `.github/llm-config.yml` (three decoupled stages: `proposal_review`, `pr_review`, and `trial_analysis`). Repo Variables (`FW_PROPOSAL_PROVIDER`, `FW_PROPOSAL_MODEL`, `FW_PR_REVIEW_AGENT`, `FW_PR_REVIEW_MODEL`, `FW_PR_REVIEW_EFFORT`) can override defaults without editing files.
 
-## 3. Maintainer Slash Commands
+## 3. Slash Commands
 
-Commands are strictly restricted to repository collaborators with `write`, `maintain`, or `admin` access. Commands inside Markdown code blocks, blockquotes, or inline backticks are ignored.
+Commands must appear on their own line (commands inside Markdown code blocks, blockquotes, or inline backticks are ignored).
 
-- **On a `task-proposal` Issue**:
+- **On a `task-proposal` Issue** (`write`/`maintain`/`admin` only):
   - `/assign @user` (or `/assign domain @user`, `/unassign @user`): verify eligibility (`write`/`maintain`/`admin`), update GitHub Assignees for Stage 1 screening, and update the Discord Forum thread in place (forward-compatible with an optional future `reviewer-pool.yml`).
   - `/review` (or `/review provider=openai model=gpt-6.2-astra`): re-run proposal pre-screen and update both the GitHub sticky comment and the Discord Forum thread in place.
   - `/approve` (or `/approve @engineer`): add `proposal:accepted`, update Discord thread status, and post the tailored Track A or Track B next-steps guide.
   - `/decline <optional reason>`: add `proposal:closed`, update Discord thread status, post a courteous closing message, and close the issue.
 - **On a Task Pull Request**:
-  - `/assign @user` (or `/assign technical @user`, `/unassign @user`): verify eligibility, update GitHub Assignees, and send formal PR Review Requests without starting Harbor `review`.
-  - `/review` (or `/review effort=high`, `/review agent=terminus-2 model=openai/gpt-6.2-sol`): run Harbor implementation rubric audit (`rubrics/task-implementation.toml`).
+  - `/assign @user` (or `/assign technical @user`, `/unassign @user`, `write`/`maintain`/`admin`): verify eligibility, update GitHub Assignees, and send formal PR Review Requests without starting Harbor `review`.
+  - `/review` (or `/review effort=high`, `/review agent=terminus-2 model=openai/gpt-6.2-sol`, `write`/`maintain`/`admin`): run Harbor implementation rubric audit (`rubrics/task-implementation.toml`).
+  - `/confirm` (PR author, linked Proposal author, or `write`/`maintain`/`admin`) or `/confirm --by <provider_name>` (`write`/`maintain`/`admin` for Track B Discord confirmations): verify PR is open, non-draft, formally `APPROVED` with zero unresolved `CHANGES_REQUESTED`, and `check` + `Proposal Gate` are green on exact `head_sha`; post exact-SHA audit marker, move state label from `waiting on provider` to `ready`, and notify the linked Discord Forum thread.
+  - `/land --dry-run` (`maintain`/`admin` only): run all read-only landing preflight checks and post a full PASS/FAIL table without mutating HF or GitHub.
+  - `/land` (`maintain`/`admin` only): execute the atomic landing pipeline inside Environment `production-land` (also invocable via `workflow_dispatch` on `.github/workflows/pr-land.yml`).
 
 ## 4. Server-Side Dynamic Verification & Trajectory Analysis
 
@@ -104,20 +119,24 @@ python3 -B scripts/whitebox_mutate.py list --task tasks/<task-id>
 python3 -B scripts/whitebox_mutate.py test --task tasks/<task-id> --overlay /path/to/defect --expect-fail <constraint-id>
 ```
 
-## 5. Merging a Task PR With External Data
+## 5. Stage 3: Atomic Landing (`/land`) & External Data
 
-1. Verify `admission.json`, `check.yml`, `/review` findings, and maintainer server replay.
-2. Sync the verified `.tar.zst` bundles into `frontierwork/frontierwork-data`:
-   - Official HF PR: merge the HF PR into `frontierwork/frontierwork-data` `main`.
-   - External contributor staging HF dataset: mirror with full SHA-256 verification:
-     ```bash
-     HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror tasks/<task-id> --from <user>/fw-<task-id> --direct
-     ```
-3. Refresh the HF dataset card:
+For `new task` PRs with external data, prefer `/land` (via `.github/workflows/pr-land.yml` and `scripts/ci/pr_land.py`) over clicking GitHub's raw Merge button:
+
+1. Verify `admission.json`, `check.yml`, `/review` findings, maintainer server replay, reviewer `APPROVED` (`waiting on provider`), and provider `/confirm` (`ready`).
+2. If the task data lives in an external contributor staging HF dataset (not an official `refs/pr/<N>` on `frontierwork/frontierwork-data`), mirror it first with full SHA-256 verification:
    ```bash
-   HF_TOKEN=... python3 -B skills/sync-data/sync.py publish-meta --direct
+   HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror tasks/<task-id> --from <user>/fw-<task-id> --direct
    ```
-4. Bump `[metadata].release = "admitted"` in `tasks/<task-id>/task.toml` and merge the GitHub PR.
+3. Run `/land --dry-run` on the PR to validate all read-only preflight checks (caller `maintain`/`admin`, open & non-draft, `MERGEABLE`, up-to-date with `main`, green `check` + `Proposal Gate` on exact `head_sha`, `ready`, reviewer `APPROVED`, exact-SHA `/confirm` marker, and HF `manifest.json` SHA-256 parity).
+4. Comment `/land` on the PR (or dispatch `.github/workflows/pr-land.yml`). The workflow atomically and idempotently:
+   1. Merges the paired HF PR (`refs/pr/<N>`) into `frontierwork/frontierwork-data` `main` (skips cleanly if already merged with identical SHA-256).
+   2. Runs `python3 skills/sync-data/sync.py publish-meta --direct` to refresh the HF dataset card.
+   3. Verifies `manifest.json` on HF `main` matches `data.json` SHA-256 (guarantees zero 404 on `frontierwork restore`).
+   4. Flips `[metadata].release` from `"candidate"` to `"admitted"` in `tasks/<task-id>/task.toml` (if not already `"admitted"`), statically validates the modified task from trusted `main` via `python3 -m frontierwork validate` (never executing untrusted PR-branch code inside `production-land`), pushes to the PR branch, and waits for `check` + `Proposal Gate` to succeed on the new SHA. If a fork disallows maintainer push, `/land` fails cleanly with 3-line fallback commands without corrupting state (re-running `/land` skips already-merged HF steps idempotently).
+   5. Squash-merges the GitHub PR with exact `sha` match (`match_head_commit`).
+   6. Posts the final landed summary on GitHub and updates the linked Discord Forum thread to **Merged / Admitted**.
+5. For non-`new task` PRs (`tooling/ci`, `task fix` without `data.json`), `/land` enforces preflights (`maintain`/`admin`, `ready`, green CI, up-to-date with `main`) and squash-merges cleanly.
 
 ## 6. Track B Domain Expert Outreach Template
 

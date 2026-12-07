@@ -2,7 +2,7 @@ name: Review Labels
 
 on:
   pull_request_target:
-    types: [closed]
+    types: [opened, ready_for_review, reopened, synchronize, converted_to_draft, closed]
   pull_request_review:
     types: [submitted]
   workflow_run:
@@ -34,4 +34,5 @@ jobs:
       - name: Update review status label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ github.event_name == 'pull_request_review' && secrets.DISCORD_WEBHOOK_URL || '' }}
         run: python3 -B scripts/ci/review_labels.py

@@ -1,0 +1,36 @@
+name: Provider Confirmation
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: >-
+    ${{ contains(github.event.comment.body, '/confirm')
+        && format('pr-confirm-{0}', github.event.issue.number)
+        || format('pr-confirm-noop-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  confirm:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/confirm')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Process provider confirmation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -B scripts/ci/pr_confirm.py
