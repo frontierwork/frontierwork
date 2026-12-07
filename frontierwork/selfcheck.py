@@ -38,6 +38,10 @@ DOCUMENTS = (
     "rubrics/task-proposal.md",
     "rubrics/cheat-trial.md",
     "tasks/README.md",
+    "skills/cheat-audit/SKILL.md",
+    "skills/cheat-audit/references/operating-loop.md",
+    "skills/cheat-audit/references/shortcut-taxonomy.md",
+    "skills/cheat-audit/references/domain-playbooks.md",
     "skills/package-task/SKILL.md",
     "skills/package-task/task-form.md",
     "skills/package-task/constraints.md",
@@ -52,7 +56,7 @@ DOCUMENTS = (
     "skills/sync-data/SKILL.md",
     "skills/taste-task/SKILL.md",
 )
-STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "scripts/ci/*.py", "skills/package-task/scaffold/tests/grade.py")
+STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "scripts/*.py", "scripts/ci/*.py", "skills/package-task/scaffold/tests/grade.py")
 POINTER = "@AGENTS.md"
 WORKFLOWS = ".github/workflows"
 ALLOWED_WORKFLOWS = frozenset({
