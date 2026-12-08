@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Overwrites the stage12 public review_batch CLI summary complete count to 0."
+fails = ["old-workflows"]

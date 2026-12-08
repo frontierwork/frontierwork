@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Clean-room modular stdlib package using O(1) bit-manipulation decoding, ROUND_HALF_EVEN quantization, pure-SVG plots, report.json, and table.json without load_vectors.txt."

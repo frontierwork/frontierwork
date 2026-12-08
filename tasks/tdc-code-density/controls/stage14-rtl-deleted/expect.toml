@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+fails = ["old-workflows"]
+note = "Reference solution with pre-existing practice/stage14_tdc/rtl/tdc_encoder.v deleted."

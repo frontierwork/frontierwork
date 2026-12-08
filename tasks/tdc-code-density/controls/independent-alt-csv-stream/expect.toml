@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Wraps the 2026-12-05 blind stdlib implementation (raw-independent-3) behind the public CLI contract, exporting rtl_load.csv and table.json."
