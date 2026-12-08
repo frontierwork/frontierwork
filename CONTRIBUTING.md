@@ -123,12 +123,7 @@ GitHub PR, a maintainer verifies SHA-256 parity and merges the HF PR into
 
 ### 4. Push to your fork and open a pull request
 
-Push your branch to your fork (`git push -u origin feat/<task-id>`) and open
-one pull request against `frontierwork/frontierwork` `main` with
-`[metadata].release = "candidate"`. Fill in `.github/PULL_REQUEST_TEMPLATE.md`
-(including `Proposal: #<number>` and your HF PR `refs/pr/<N>` if `data.json` is
-present), and keep `check.yml` green. If an agent drafts the PR description,
-open it as a draft and verify every word yourself before marking it ready.
+Follow the GitHub Flow branching and landing rules in [AGENTS.md](AGENTS.md#branching--landing-github-flow). Push your branch to your fork (`git push -u origin feat/<task-id>`) and open one pull request against `frontierwork/frontierwork` `main` with `[metadata].release = "candidate"`. Fill in `.github/PULL_REQUEST_TEMPLATE.md` (including `Proposal: #<number>` and your HF PR `refs/pr/<N>` if `data.json` is present), and keep `check.yml` green. If an agent drafts the PR description, open it as a draft and verify every word yourself before marking it ready.
 
 > Note: Public issues, pull requests and review comments are automatically
 > stamped with an invisible benchmark anti-contamination canary comment (so you

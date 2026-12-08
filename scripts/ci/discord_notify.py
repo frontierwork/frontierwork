@@ -223,6 +223,131 @@ def send_or_update(
     return {"message_id": "", "thread_id": "", "error": f"post_http_{status}"}
 
 
+def build_provider_signoff_embed(
+    *,
+    pr_number: int,
+    pr_title: str,
+    pr_url: str,
+    head_sha: str,
+    task_id: str,
+    reviewer: str,
+    hf_browse_url: str = "",
+    hf_pr_url: str = "",
+    proposer: str = "",
+) -> dict:
+    fields = [
+        {"name": "Pull Request", "value": _truncate(f"[PR #{pr_number}]({pr_url}) — {pr_title}", 1024), "inline": False},
+        {"name": "Commit (`head_sha`)", "value": f"`{head_sha}`", "inline": True},
+        {"name": "Task / Approved By", "value": _truncate(f"`tasks/{task_id}` · @{reviewer.lstrip('@')}", 1024), "inline": True},
+    ]
+    if proposer:
+        fields.append({"name": "Provider / Proposer", "value": _truncate(proposer, 1024), "inline": True})
+    if hf_browse_url:
+        hf_val = f"[Browse HF Data]({hf_browse_url})"
+        if hf_pr_url:
+            hf_val += f" · [HF PR]({hf_pr_url})"
+        fields.append({"name": "Hugging Face Data", "value": hf_val, "inline": False})
+    checklist = "\n".join([
+        "- Privacy & desensitization: no PII, credentials, API keys, or internal hostnames remain in Git or HF archives.",
+        "- License & provenance: subtract-only desensitization is documented in `README.md` (`## Origin`) and all files are cleared for release.",
+        "- Task fidelity: `instruction.md` and `tests/constraints.toml` accurately reflect the original work and acceptance criteria.",
+    ])
+    fields.append({"name": "Final Sign-Off Checklist", "value": _truncate(checklist, 1024, preserve_newlines=True), "inline": False})
+    how_to = (
+        f"Comment `/confirm` on [PR #{pr_number}]({pr_url}) to approve commit `{head_sha[:7]}` for landing. "
+        "For Track B experts confirming in Discord, reply here and your paired maintainer will run `/confirm --by <provider_name>`. "
+        "Any subsequent push invalidates confirmation."
+    )
+    fields.append({"name": "How to Confirm", "value": _truncate(how_to, 1024), "inline": False})
+    return {
+        "title": _truncate(f"Provider Final Sign-Off Requested — PR #{pr_number}", 256),
+        "url": pr_url,
+        "color": 0xF39C12,
+        "fields": fields,
+    }
+
+
+def build_provider_confirmed_embed(
+    *,
+    pr_number: int,
+    pr_url: str,
+    head_sha: str,
+    actor: str,
+    delegate: str = "",
+    task_id: str = "",
+) -> dict:
+    who = f"@{actor.lstrip('@')}"
+    if delegate:
+        who = f"{who} (on behalf of {delegate})"
+    fields = [
+        {"name": "Pull Request", "value": f"[PR #{pr_number}]({pr_url})", "inline": True},
+        {"name": "Confirmed Commit", "value": f"`{head_sha}`", "inline": True},
+        {"name": "Confirmed By", "value": _truncate(who, 1024), "inline": True},
+    ]
+    if task_id:
+        fields.append({"name": "Task", "value": f"`tasks/{task_id}`", "inline": True})
+    fields.append({
+        "name": "Next Step",
+        "value": "State label switched to `ready`. Maintainers (`maintain`/`admin`) can run `/land --dry-run` or `/land` on the PR.",
+        "inline": False,
+    })
+    return {
+        "title": _truncate(f"Provider Confirmed — PR #{pr_number} Ready to Land", 256),
+        "url": pr_url,
+        "color": 0x2ECC71,
+        "fields": fields,
+    }
+
+
+def build_pr_landed_embed(
+    *,
+    pr_number: int,
+    pr_title: str,
+    pr_url: str,
+    merge_sha: str,
+    actor: str,
+    task_id: str = "",
+    hf_status: str = "",
+) -> dict:
+    fields = [
+        {"name": "Pull Request", "value": _truncate(f"[PR #{pr_number}]({pr_url}) — {pr_title}", 1024), "inline": False},
+        {"name": "Status", "value": "✅ **Merged / Admitted**", "inline": True},
+        {"name": "Merge Commit", "value": f"`{merge_sha[:12]}`" if merge_sha else "merged", "inline": True},
+        {"name": "Landed By", "value": f"@{actor.lstrip('@')}", "inline": True},
+    ]
+    if task_id:
+        fields.append({"name": "Task", "value": f"`tasks/{task_id}` (`release = \"admitted\"`)", "inline": True})
+    if hf_status:
+        fields.append({"name": "Hugging Face Data", "value": _truncate(hf_status, 1024), "inline": False})
+    return {
+        "title": _truncate(f"Merged & Admitted — PR #{pr_number}", 256),
+        "url": pr_url,
+        "color": 0x57F287,
+        "fields": fields,
+    }
+
+
+def post_thread_embed(
+    webhook_url: str,
+    *,
+    thread_id: str,
+    embed: dict,
+    opener=None,
+) -> dict[str, str]:
+    base_url = (webhook_url or "").strip().split("?", 1)[0].rstrip("/")
+    clean_thread = (thread_id or "").strip()
+    if not base_url or not clean_thread:
+        return {"message_id": "", "thread_id": clean_thread, "skipped": "true"}
+    post_url = _append_query(base_url, {"wait": "true", "thread_id": clean_thread})
+    try:
+        status, data = _http_json(post_url, "POST", {"embeds": [embed]}, opener=opener)
+    except Exception as exc:
+        return {"message_id": "", "thread_id": clean_thread, "error": f"post_exc_{type(exc).__name__}"}
+    if 200 <= status < 300 and isinstance(data, dict):
+        return {"message_id": str(data.get("id", "")), "thread_id": clean_thread}
+    return {"message_id": "", "thread_id": clean_thread, "error": f"post_http_{status}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="discord_notify.py")
     parser.add_argument("--issue-number", type=int, required=True)

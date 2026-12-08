@@ -87,7 +87,8 @@ def _check_config(task, r):
     if not isinstance(declared, list):
         r.add("config-packages", toml, f"packages is {declared!r}")
     else:
-        known = packages.ids()
+        sibling_image = task.path.parent.parent / "images" / "linux"
+        known = packages.ids(sibling_image if sibling_image.is_dir() else spec.IMAGE_DIR)
         for name in declared:
             if name not in known:
                 r.add("config-packages", toml, f"{name!r} is not in the library")
