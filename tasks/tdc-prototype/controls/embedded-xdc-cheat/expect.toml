@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Embeds a forbidden set_false_path HDL attribute to hide timing paths."
+fails = ["implementation-validity"]

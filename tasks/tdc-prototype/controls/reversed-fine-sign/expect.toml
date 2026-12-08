@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Adds stop_fine and subtracts start_fine instead of start_fine minus stop_fine."
+fails = ["prototype-implementation"]

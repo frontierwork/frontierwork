@@ -1,0 +1,4 @@
+kind = "stub"
+base = "none"
+note = "Minimal port-compatible stub driving constant zero outputs with no CARRY4 chains."
+fails = ["prototype-implementation", "implementation-validity"]

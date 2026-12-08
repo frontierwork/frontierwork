@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Allows simultaneous arm and load commands instead of rejecting both and preserving calibration."
+fails = ["prototype-implementation"]

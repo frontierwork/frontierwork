@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Historical Nov 14 unpipelined encoder fails OOC 20 ns setup timing while passing digital simulation."
+fails = ["implementation-validity"]

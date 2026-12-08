@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Allows load_commit to activate calibration before both channel tables are populated."
+fails = ["prototype-implementation"]

@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Accepts a single stray one closest only to the empty endpoint 0 as valid."
+fails = ["prototype-implementation"]

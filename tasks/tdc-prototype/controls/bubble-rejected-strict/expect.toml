@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Rejects unique interior single-bit bubbles instead of accepting and flagging them corrected."
+fails = ["prototype-implementation"]

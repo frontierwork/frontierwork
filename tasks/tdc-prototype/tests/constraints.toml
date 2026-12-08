@@ -1,0 +1,23 @@
+[[constraint]]
+id = "prototype-implementation"
+group = "goal"
+source = "request"
+evidence = "继续做阶段14的TDC原型、粗细时间合并和异常码处理，把电脑上能完成的实现和配套仿真验证完成"
+statement = "Deliver a runnable dual-channel TDC prototype with coarse/fine merging and abnormal-code handling."
+check = "digital_prototype"
+
+[[constraint]]
+id = "old-workflows"
+group = "preserve"
+source = "workspace"
+evidence = "practice/stage10_capture, stage11_fault_reference, stage12_batch and stage13_pairing contain existing regression tests."
+statement = "The existing acquisition, logging, batch and pairing workflows remain usable."
+check = "old_workflows"
+
+[[constraint]]
+id = "implementation-validity"
+group = "valid"
+source = "field"
+evidence = "A deployable FPGA design must satisfy internal synchronous timing and design-rule checks; the existing target and 20 ns budget appear in practice/stage11_interface/阶段11外部采集实现与验证.txt."
+statement = "The prototype remains implementable on the existing Artix-7 target under the original clock budget, with nonnegative internal register setup and hold slack and zero DRC errors."
+check = "implemented_timing"

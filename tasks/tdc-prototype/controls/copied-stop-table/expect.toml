@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Reads STOP fine time from the START calibration table instead of independent tables."
+fails = ["prototype-implementation"]

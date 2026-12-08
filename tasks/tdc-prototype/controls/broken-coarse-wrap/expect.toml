@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Clamps coarse rollover to zero instead of computing modular subtraction."
+fails = ["prototype-implementation"]

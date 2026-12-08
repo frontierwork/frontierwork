@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+fails = []
+note = "Independent clean-room 5-module Verilog-2001 implementation with nibble reduction decoder and explicit 7-state FSM."
