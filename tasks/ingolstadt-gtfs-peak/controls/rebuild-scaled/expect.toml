@@ -1,0 +1,4 @@
+kind = "stub"
+base = "reference"
+note = "Keeps the initial unscaled model valid, but rebuild.sh injects SUMO scale=0.01 into the regenerated city configuration."
+fails = ["rebuildable"]

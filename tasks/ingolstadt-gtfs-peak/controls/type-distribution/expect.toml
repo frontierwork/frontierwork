@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "The independent beam solution uses a native probability-one vehicle type distribution; this control checks equivalent type representation, not another independent algorithm."
