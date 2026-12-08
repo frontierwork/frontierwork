@@ -6,13 +6,13 @@ For infrastructure setup, secrets, and Hugging Face mirroring details, see [TASK
 
 ## 1. Reviewer Roles & Permissions
 
-Slash commands (`/review`, `/approve`, `/decline`) and automated PR status transitions (`ready` / `waiting on author`) are restricted to repository collaborators with **`write`**, **`maintain`**, or **`admin`** permission (`scripts/ci/common.py`).
+Review slash commands (`/review`, `/approve`, `/decline`, `/assign`, `/unassign`) and automated PR status transitions (`waiting on author` / `waiting on provider` / `ready`) are restricted to repository collaborators with **`write`**, **`maintain`**, or **`admin`** permission (`scripts/ci/common.py`). Provider final sign-off (`/confirm`) is open to the PR author, the linked Proposal Issue author, or a collaborator (`write`/`maintain`/`admin`; delegated `/confirm --by <provider_name>` requires collaborator access). Atomic merging (`/land` and `/land --dry-run`) is restricted strictly to **`maintain`** or **`admin`** maintainers.
 
 | Role | GitHub Team / Permission | What they can do |
 |---|---|---|
-| **Maintainers / Bar-Raisers** | `@frontierwork/maintainers` (`Admin` or `Maintain`) | All reviewer actions + final bar-raiser approval, merging HF PRs into `frontierwork/frontierwork-data`, setting `[metadata].release = "admitted"`, and merging GitHub PRs into protected `main`. |
-| **Domain & Technical Reviewers** | `@frontierwork/reviewers` (`Write` on `frontierwork/frontierwork`) | Run `/review`, `/approve`, `/decline` on Proposal Issues; run `/review` on Task PRs; submit formal GitHub reviews (auto-updating `waiting on author` / `ready` labels). Branch protection on `main` prevents direct pushes or unapproved merges. |
-| **Guest Advisors / Contributors** | `Triage` or `Read` (or public GitHub users) | Give feedback via standard Issue/PR comments without triggering paid CI workflows or modifying approval state. |
+| **Maintainers / Bar-Raisers** | `@frontierwork/maintainers` (`Admin` or `Maintain`) | All reviewer actions + final bar-raiser approval and running `/land --dry-run` / `/land` (via GitHub Environment `production-land` with `HF_WRITE_TOKEN`) to atomically merge HF PRs, refresh dataset metadata, flip `[metadata].release = "admitted"`, and squash-merge GitHub PRs into protected `main`. |
+| **Domain & Technical Reviewers** | `@frontierwork/reviewers` (`Write` on `frontierwork/frontierwork`) | Run `/review`, `/approve`, `/decline` on Proposal Issues; run `/review` and delegated `/confirm --by <provider_name>` on Task PRs; submit formal GitHub reviews (auto-updating `waiting on author`, `waiting on provider`, or `ready` labels). Branch protection on `main` prevents direct pushes or unapproved merges. |
+| **Task Providers / Contributors** | PR author or linked Proposal author (`Triage` / `Read` / public GitHub user) | Give feedback via standard Issue/PR comments and run `/confirm` on their own reviewer-approved PR to record final desensitization/license sign-off and move the PR from `waiting on provider` to `ready`. |
 
 > **Scaling the reviewer pool:** To onboard a new reviewer, add their GitHub account to `@frontierwork/reviewers` (`Write` access) while keeping branch protection / rulesets enabled on `main` (require PR + green `check` + maintainer approval). No workflow edits or secrets sharing are needed.
 
@@ -78,11 +78,21 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
    python3 -m frontierwork check
    ```
 
-   - For borderline or high-complexity tasks, run frontier agent trials (`python3 -m frontierwork run ...`) and analyze trajectories with [`rubrics/trial-analysis.toml`](rubrics/trial-analysis.toml) or adversarial probes with [`rubrics/cheat-trial.md`](rubrics/cheat-trial.md) and [`rubrics/cheat-analysis.toml`](rubrics/cheat-analysis.toml).
+   - For borderline or high-complexity tasks, run frontier agent trials (`python3 -m frontierwork run ...`) and analyze trajectories with [`rubrics/trial-analysis.toml`](rubrics/trial-analysis.toml), or run skill-enhanced adversarial QA probes via `scripts/cheat_trial.sh` (`--mode sniper` default or `--mode multi`) with [`skills/cheat-audit/SKILL.md`](skills/cheat-audit/SKILL.md), [`rubrics/cheat-trial.md`](rubrics/cheat-trial.md), [`rubrics/cheat-analysis.toml`](rubrics/cheat-analysis.toml), and Layer-2 white-box reference mutation checks via `scripts/whitebox_mutate.py`.
 6. **Submit your formal GitHub Review**:
    - **Request changes**: provide crisp **Blocking** findings (file + defect + concrete fix) separated from **Non-blocking** suggestions. `review-labels.yml` automatically applies `waiting on author`.
-   - **Approve**: once all blocking items are resolved and re-verified, submit an **Approve** review. `review-labels.yml` automatically marks the PR `ready`.
-   - When the author pushes updates, `review-labels.yml` automatically switches the PR back to `waiting on reviewer` (unless `check.yml` fails, which returns it to `waiting on author`).
+   - **Approve**: once all blocking items are resolved and re-verified, submit an **Approve** review:
+     - For `new task` PRs, `review-labels.yml` transitions the PR to **`waiting on provider`**, records the exact `head_sha` audit marker, and posts a **Provider Final Sign-Off Card** on GitHub and in the linked Proposal's Discord Forum thread.
+     - For non-`new task` PRs (`tooling/ci`, `task fix`), `review-labels.yml` transitions directly to **`ready`**.
+   - When the author pushes updates (`synchronize`) or CI fails, `review-labels.yml` automatically resets the PR out of `waiting on provider` / `ready` back to `waiting on reviewer` or `waiting on author`, invalidating any stale confirmation.
+
+### Stage 2.5: Provider Final Sign-Off (`/confirm`)
+
+Before a `new task` PR can land, the task provider confirms the final commit (`head_sha`) and paired HF archives for privacy, subtract-only desensitization, license clearance, and fidelity to the original work:
+
+- **Track A (GitHub)**: PR author or linked Proposal author comments `/confirm` on its own line on the PR once formal review is `APPROVED` and both `check` and `Proposal Gate` are green on the current `head_sha`.
+- **Track B (Discord -> GitHub)**: Domain expert confirms in the linked Discord Forum thread, and a collaborator (`write`/`maintain`/`admin`) records it on the PR with `/confirm --by <provider_name>`.
+- `pr-confirm.yml` stamps an audit marker bound to the exact `head_sha`, switches the state label from `waiting on provider` to **`ready`**, and updates the linked Discord Forum thread.
 
 ## 4. Label Reference
 
@@ -98,17 +108,16 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
 | **PR Type** | `tooling/ci` | Harness, shared image, docs, or CI workflow change |
 | **PR State** | `waiting on reviewer` | Ball is in reviewers' court |
 | **PR State** | `waiting on author` | Changes requested or static CI failed |
-| **PR State** | `ready` | Maintainer-approved and ready for final merge |
+| **PR State** | `waiting on provider` | Reviewer-approved `new task` PR awaiting provider `/confirm` sign-off |
+| **PR State** | `ready` | Approved (and provider-confirmed for `new task` PRs) and ready for `/land` |
 
-## 5. Pre-Merge Checklist (Maintainers Only)
+## 5. Stage 3: Atomic Landing (`/land`, Maintainers Only)
 
-Before merging a `new task` PR:
+`/land` (`.github/workflows/pr-land.yml`) is the single paved path for landing approved PRs—do **not** click GitHub's raw **Merge** button on `new task` PRs carrying `data.json`.
 
-1. `check.yml` is green and `Task PR Overview` confirms `proposal:accepted` + SHA-256 parity.
-2. Independent server replay (`admit --docker` + `check`) passed with zero unexpected diff on `admission.json`.
-3. Paired Hugging Face PR (`refs/pr/<N>`) is merged into `frontierwork/frontierwork-data` `main` (or mirrored via `skills/sync-data/sync.py mirror`) and dataset metadata is refreshed (`skills/sync-data/sync.py publish-meta --direct`).
-4. `[metadata].release` in `tasks/<task-id>/task.toml` is set to `"admitted"` (only a maintainer flips `candidate` -> `admitted`).
-5. Squash-merge the GitHub PR into `main`.
+1. Confirm independent server replay (`admit --docker` + `check`) passed (and if data came from an external staging HF dataset rather than an official `refs/pr/<N>`, mirror it first via `skills/sync-data/sync.py mirror`).
+2. Optionally comment `/land --dry-run` for a read-only preflight report, then comment `/land` (or dispatch `.github/workflows/pr-land.yml`). The workflow enforces all preflights and executes the atomic HF merge, `publish-meta --direct`, `release = "admitted"` flip, CI wait, squash-merge, and Discord update (see [TASK_REVIEW_AUTOMATION.md](TASK_REVIEW_AUTOMATION.md) for the full runbook).
+3. **Fork push fallback**: If a fork PR disabled **Allow edits by maintainers**, `/land` pauses safely after HF Steps 1–3 and posts the 3-line command for the author to flip `release = "admitted"` and push; re-running `/land` after green CI finishes the merge idempotently.
 
 ## 6. Security, Leaks & Private Escalation
 

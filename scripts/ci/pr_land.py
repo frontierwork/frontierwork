@@ -1,0 +1,1285 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from common import (
+    USER_AGENT,
+    evaluate_pr_reviews,
+    evaluate_required_checks,
+    find_proposal_discord_thread,
+    find_provider_confirmation,
+    get_collaborator_permission,
+    gh_api,
+    is_land_maintainer,
+    is_maintainer,
+    post_canary_comment,
+    sanitize_marker_value,
+    scrub_secrets,
+    strip_markdown_quotes,
+)
+import discord_notify
+import pr_overview
+
+HF_API_ENDPOINT = "https://huggingface.co"
+DEFAULT_HF_REPO = pr_overview.DEFAULT_HF_REPO
+TOML_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+RELEASE_ASSIGN_RE = re.compile(r'^(\s*release\s*=\s*)(["\'])candidate\2(\s*)$')
+DATA_JSON_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/data\.json$")
+
+
+class LandStepError(Exception):
+    pass
+
+
+class ForkPushBlockedError(LandStepError):
+    pass
+
+
+def parse_land_command(body: str) -> tuple[bool, bool, str]:
+    cleaned = strip_markdown_quotes(body or "")
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("/"):
+            continue
+        tokens = line.split()
+        if not tokens or tokens[0].lower() != "/land":
+            continue
+        rest = tokens[1:]
+        if not rest:
+            return True, False, ""
+        if [tok.lower() for tok in rest] == ["--dry-run"]:
+            return True, True, ""
+        return True, False, "Unsupported arguments. Usage: `/land` or `/land --dry-run`."
+    return False, False, ""
+
+
+def flip_release_to_admitted(toml_text: str) -> tuple[str, bool]:
+    parsed = tomllib.loads(toml_text)
+    meta = parsed.get("metadata")
+    if not isinstance(meta, dict):
+        raise ValueError("task.toml is missing [metadata] table")
+    release = str(meta.get("release") or "")
+    if release == "admitted":
+        return toml_text, False
+    if release != "candidate":
+        raise ValueError(f"unexpected [metadata].release = {release!r} (expected 'candidate' or 'admitted')")
+
+    lines = toml_text.splitlines(keepends=True)
+    in_metadata = False
+    replaced = False
+    out: list[str] = []
+    for raw in lines:
+        ending = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        content = raw[: len(raw) - len(ending)] if ending else raw
+        sec = TOML_SECTION_RE.match(content)
+        if sec:
+            in_metadata = sec.group(1).strip() == "metadata"
+            out.append(raw)
+            continue
+        if in_metadata and not replaced:
+            m = RELEASE_ASSIGN_RE.match(content)
+            if m:
+                out.append(f'{m.group(1)}"admitted"{m.group(3)}{ending}')
+                replaced = True
+                continue
+        out.append(raw)
+
+    if not replaced:
+        raise ValueError("could not locate release = \"candidate\" under [metadata] in task.toml")
+    updated = "".join(out)
+    reparsed = tomllib.loads(updated)
+    if (reparsed.get("metadata") or {}).get("release") != "admitted":
+        raise ValueError("failed to verify [metadata].release = 'admitted' after edit")
+    before_copy = json.loads(json.dumps(parsed, default=str))
+    after_copy = json.loads(json.dumps(reparsed, default=str))
+    before_copy["metadata"].pop("release", None)
+    after_copy["metadata"].pop("release", None)
+    if before_copy != after_copy:
+        raise ValueError("unexpected diff in task.toml outside [metadata].release")
+    return updated, True
+
+
+def hf_api_request(
+    url: str,
+    *,
+    method: str = "GET",
+    token: str = "",
+    body: dict | None = None,
+    opener=None,
+    timeout: int = 30,
+) -> tuple[int, dict | None]:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    open_fn = opener if opener is not None else urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(raw) if raw else None
+        except ValueError:
+            parsed = {"message": raw}
+        return exc.code, parsed
+
+
+def get_hf_pr_status(hf_repo: str, pr_num: int, hf_token: str, *, opener=None) -> tuple[int, dict | None]:
+    url = f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{pr_num}"
+    return hf_api_request(url, method="GET", token=hf_token, opener=opener)
+
+
+def merge_hf_pr(
+    hf_repo: str,
+    pr_num: int,
+    hf_token: str,
+    *,
+    comment: str = "",
+    opener=None,
+) -> tuple[int, dict | None]:
+    url = f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{pr_num}/merge"
+    payload = {"comment": comment.strip()} if comment and comment.strip() else {}
+    return hf_api_request(url, method="POST", token=hf_token, body=payload, opener=opener)
+
+
+def inspect_hf_data_state(
+    task_id: str,
+    data_json: dict,
+    pr_body: str,
+    hf_token: str,
+    *,
+    opener=None,
+) -> dict:
+    hf_repo, hf_rev, hf_pr_num = pr_overview.parse_hf_reference(pr_body)
+    main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+        task_id,
+        data_json,
+        DEFAULT_HF_REPO,
+        "main",
+        hf_token,
+        opener=opener,
+    )
+    if main_ok:
+        return {
+            "ok": True,
+            "state": "already_merged",
+            "hf_repo": DEFAULT_HF_REPO,
+            "hf_pr_num": hf_pr_num,
+            "detail": f"Already on `{DEFAULT_HF_REPO}` `main` ({main_msg})",
+        }
+
+    if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO:
+        pr_ok, pr_msg, _ = pr_overview.verify_hf_manifest(
+            task_id,
+            data_json,
+            hf_repo,
+            f"refs/pr/{hf_pr_num}",
+            hf_token,
+            opener=opener,
+        )
+        if not pr_ok:
+            return {
+                "ok": False,
+                "state": "mismatch",
+                "hf_repo": hf_repo,
+                "hf_pr_num": hf_pr_num,
+                "detail": f"Paired HF PR `refs/pr/{hf_pr_num}` failed verification: {pr_msg}",
+            }
+        code, disc = get_hf_pr_status(hf_repo, hf_pr_num, hf_token, opener=opener)
+        if code != 200 or not isinstance(disc, dict):
+            return {
+                "ok": False,
+                "state": "api_error",
+                "hf_repo": hf_repo,
+                "hf_pr_num": hf_pr_num,
+                "detail": f"Could not inspect HF PR `refs/pr/{hf_pr_num}` status (HTTP {code}).",
+            }
+        if not disc.get("isPullRequest"):
+            return {
+                "ok": False,
+                "state": "not_pr",
+                "hf_repo": hf_repo,
+                "hf_pr_num": hf_pr_num,
+                "detail": f"HF discussion `#{hf_pr_num}` is not a pull request.",
+            }
+        status = str(disc.get("status") or "").lower()
+        if status == "open":
+            return {
+                "ok": True,
+                "state": "ready_to_merge",
+                "hf_repo": hf_repo,
+                "hf_pr_num": hf_pr_num,
+                "detail": f"HF PR `refs/pr/{hf_pr_num}` is open and matches `data.json` ({pr_msg})",
+            }
+        return {
+            "ok": False,
+            "state": f"hf_{status or 'unknown'}",
+            "hf_repo": hf_repo,
+            "hf_pr_num": hf_pr_num,
+            "detail": (
+                f"HF PR `refs/pr/{hf_pr_num}` has status `{status or 'unknown'}` "
+                f"and `{DEFAULT_HF_REPO}` `main` does not match `data.json` ({main_msg})."
+            ),
+        }
+
+    if hf_repo != DEFAULT_HF_REPO:
+        return {
+            "ok": False,
+            "state": "needs_mirror",
+            "hf_repo": hf_repo,
+            "hf_pr_num": None,
+            "detail": (
+                f"Staging HF dataset `{hf_repo}` is not merged onto `{DEFAULT_HF_REPO}` `main`. "
+                f"Mirror it first with `HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror tasks/{task_id} --from {hf_repo} --direct`."
+            ),
+        }
+
+    return {
+        "ok": False,
+        "state": "missing",
+        "hf_repo": DEFAULT_HF_REPO,
+        "hf_pr_num": None,
+        "detail": f"No paired `refs/pr/<N>` reference found in PR body and `{DEFAULT_HF_REPO}` `main` does not match ({main_msg}).",
+    }
+
+
+def _write_output(values: dict[str, str]) -> None:
+    out_path = os.environ.get("GITHUB_OUTPUT", "")
+    lines = [f"{k}={v}" for k, v in values.items()]
+    if out_path:
+        with Path(out_path).open("a", encoding="utf-8") as handle:
+            for line in lines:
+                handle.write(line + "\n")
+    else:
+        print(json.dumps(values, sort_keys=True))
+
+
+def _react(repo: str, comment_id: int | None, content: str, token: str, *, api_fn=gh_api) -> None:
+    if comment_id:
+        api_fn(
+            f"repos/{repo}/issues/comments/{comment_id}/reactions",
+            token,
+            method="POST",
+            body={"content": content},
+        )
+
+
+def run_gate(
+    repo: str,
+    event_name: str,
+    event: dict,
+    token: str,
+    *,
+    github_actor: str = "",
+    api_fn=gh_api,
+    is_land_maintainer_fn=None,
+    write_output_fn=_write_output,
+) -> int:
+    land_auth = is_land_maintainer_fn or (lambda r, u, t: is_land_maintainer(r, u, t, api_fn=api_fn))
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs") or {}
+        try:
+            pr_number = int(str(inputs.get("pr_number") or "0").strip())
+        except ValueError:
+            pr_number = 0
+        dry_run = str(inputs.get("dry_run") or "false").strip().lower() == "true"
+        actor = (github_actor or str((event.get("sender") or {}).get("login") or "")).strip()
+        if pr_number <= 0:
+            write_output_fn({"should_run": "false"})
+            return 1
+        if not land_auth(repo, actor, token):
+            post_canary_comment(
+                repo,
+                pr_number,
+                (
+                    "### `/land` Rejected\n\n"
+                    f"@{actor or 'unknown'} does not have `maintain` or `admin` permission on `{repo}`.\n"
+                ),
+                token,
+                api_fn=api_fn,
+            )
+            write_output_fn({"should_run": "false"})
+            return 0
+        write_output_fn({
+            "should_run": "true",
+            "pr_number": str(pr_number),
+            "dry_run": "true" if dry_run else "false",
+            "actor": actor,
+        })
+        return 0
+
+    if event_name == "issue_comment":
+        issue = event.get("issue") or {}
+        comment = event.get("comment") or {}
+        if not issue.get("pull_request"):
+            write_output_fn({"should_run": "false"})
+            return 0
+        matched, dry_run, parse_err = parse_land_command(str(comment.get("body") or ""))
+        if not matched:
+            write_output_fn({"should_run": "false"})
+            return 0
+        pr_number = int(issue.get("number") or 0)
+        actor = str((comment.get("user") or {}).get("login") or "").strip()
+        comment_id = comment.get("id")
+        if pr_number <= 0:
+            write_output_fn({"should_run": "false"})
+            return 0
+        if not land_auth(repo, actor, token):
+            _react(repo, comment_id, "-1", token, api_fn=api_fn)
+            post_canary_comment(
+                repo,
+                pr_number,
+                (
+                    "### `/land` Rejected\n\n"
+                    f"@{actor} is not authorized to run `/land`. "
+                    "Only repository maintainers with `maintain` or `admin` permission may land PRs.\n"
+                ),
+                token,
+                api_fn=api_fn,
+            )
+            write_output_fn({"should_run": "false"})
+            return 0
+        if parse_err:
+            _react(repo, comment_id, "confused", token, api_fn=api_fn)
+            post_canary_comment(
+                repo,
+                pr_number,
+                f"### `/land` Rejected\n\n{parse_err}\n",
+                token,
+                api_fn=api_fn,
+            )
+            write_output_fn({"should_run": "false"})
+            return 0
+        _react(repo, comment_id, "eyes" if dry_run else "rocket", token, api_fn=api_fn)
+        write_output_fn({
+            "should_run": "true",
+            "pr_number": str(pr_number),
+            "dry_run": "true" if dry_run else "false",
+            "actor": actor,
+        })
+        return 0
+
+    write_output_fn({"should_run": "false"})
+    return 0
+
+
+def _check_up_to_date(
+    repo: str,
+    base_ref: str,
+    pr: dict,
+    head_sha: str,
+    mergeable_state: str,
+    token: str,
+    *,
+    api_fn=gh_api,
+) -> tuple[bool, str]:
+    if mergeable_state == "behind":
+        return False, f"PR is `behind` `{base_ref}` — update or rebase onto `{base_ref}` first"
+    if not head_sha:
+        return False, "Missing `head_sha` on PR"
+
+    cmp_code, cmp_data = api_fn(
+        f"repos/{repo}/compare/{urllib.parse.quote(base_ref, safe='')}...{urllib.parse.quote(head_sha, safe='')}",
+        token,
+    )
+    used_fork_fallback = False
+    if cmp_code != 200 or not isinstance(cmp_data, dict):
+        head = pr.get("head") or {}
+        head_repo = head.get("repo") or {}
+        head_owner = str(
+            ((head.get("user") or {}).get("login") or ((head_repo.get("owner") or {}).get("login") or ""))
+        ).strip()
+        head_ref = str(head.get("ref") or "").strip()
+        if head_owner and head_ref:
+            used_fork_fallback = True
+            fork_spec = f"{head_owner}:{head_ref}"
+            cmp_code, cmp_data = api_fn(
+                f"repos/{repo}/compare/{urllib.parse.quote(base_ref, safe='')}...{urllib.parse.quote(fork_spec, safe=':')}",
+                token,
+            )
+
+    if cmp_code != 200 or not isinstance(cmp_data, dict):
+        return False, f"Could not verify branch freshness against `{base_ref}` (compare API HTTP {cmp_code})"
+
+    if used_fork_fallback:
+        commits = cmp_data.get("commits")
+        if isinstance(commits, list) and commits:
+            tip_sha = str((commits[-1] or {}).get("sha") or "").strip()
+            if tip_sha and tip_sha != head_sha:
+                return (
+                    False,
+                    f"Fork branch compare tip `{tip_sha[:7]}` does not match PR `head_sha` `{head_sha[:7]}` (branch updated concurrently)",
+                )
+        elif str(cmp_data.get("status") or "").lower() == "identical":
+            base_sha = str((cmp_data.get("base_commit") or {}).get("sha") or "").strip()
+            if base_sha and base_sha != head_sha:
+                return (
+                    False,
+                    f"Fork branch compare base `{base_sha[:7]}` does not match PR `head_sha` `{head_sha[:7]}`",
+                )
+
+    behind_by = int(cmp_data.get("behind_by") or 0)
+    cmp_status = str(cmp_data.get("status") or "").lower()
+    if behind_by > 0 or cmp_status in ("behind", "diverged"):
+        return (
+            False,
+            f"PR is behind `{base_ref}` by {behind_by} commit(s) (`status={cmp_status}`) — "
+            f"update/rebase onto `{base_ref}` first to avoid shared base-image drift",
+        )
+    ahead_by = int(cmp_data.get("ahead_by") or 0)
+    return True, f"Up-to-date with `{base_ref}` (`behind_by=0`, `ahead_by={ahead_by}`)"
+
+
+def _fetch_pr_with_mergeability(
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_fn=gh_api,
+    sleep_fn=time.sleep,
+    attempts: int = 5,
+) -> tuple[int, dict | None]:
+    last_code = 0
+    last_pr = None
+    for attempt in range(max(1, attempts)):
+        code, pr = api_fn(f"repos/{repo}/pulls/{pr_number}", token)
+        last_code = code
+        last_pr = pr if isinstance(pr, dict) else None
+        if code != 200 or last_pr is None:
+            return code, last_pr
+        if str(last_pr.get("state") or "").lower() != "open" or last_pr.get("draft"):
+            return code, last_pr
+        mergeable = last_pr.get("mergeable")
+        mstate = str(last_pr.get("mergeable_state") or "").lower()
+        if mergeable is not None and mstate != "unknown":
+            return code, last_pr
+        if attempt + 1 < attempts:
+            sleep_fn(2)
+    return last_code, last_pr
+
+
+def run_preflight(
+    repo: str,
+    pr_number: int,
+    actor: str,
+    token: str,
+    *,
+    checks_token: str | None = None,
+    dry_run: bool = False,
+    hf_read_token: str = "",
+    hf_write_token: str = "",
+    api_fn=gh_api,
+    hf_opener=None,
+    is_maintainer_fn=None,
+    is_land_maintainer_fn=None,
+    list_files_fn=None,
+    existing_tasks_fn=pr_overview.existing_tasks_on_base,
+    fetch_file_fn=None,
+    sleep_fn=time.sleep,
+) -> dict:
+    eff_checks_token = (checks_token or "").strip() or token
+    items: list[tuple[bool, str, str]] = []
+    maint_fn = is_maintainer_fn or (lambda r, u, t: is_maintainer(r, u, t, api_fn=api_fn))
+    land_fn = is_land_maintainer_fn or (lambda r, u, t: is_land_maintainer(r, u, t, api_fn=api_fn))
+    read_file = fetch_file_fn or (lambda r, p, ref, t: pr_overview._fetch_file(r, p, ref, t, api_fn=api_fn))
+
+    perm = get_collaborator_permission(repo, actor, token, api_fn=api_fn) if is_land_maintainer_fn is None else ("maintain" if land_fn(repo, actor, token) else "read")
+    caller_ok = perm in ("admin", "maintain")
+    items.append((
+        caller_ok,
+        "Caller permission",
+        f"@{actor} has `{perm or 'none'}` access" if caller_ok else f"@{actor} requires `maintain` or `admin` permission (found `{perm or 'none'}`)",
+    ))
+
+    code, pr = _fetch_pr_with_mergeability(repo, pr_number, token, api_fn=api_fn, sleep_fn=sleep_fn)
+    if code != 200 or not isinstance(pr, dict):
+        items.append((False, "Pull Request", f"Could not load PR #{pr_number} (HTTP {code})"))
+        return {"ok": False, "items": items, "pr": None}
+
+    pr_state = str(pr.get("state") or "").lower()
+    is_draft = bool(pr.get("draft"))
+    head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+    base_ref = str((pr.get("base") or {}).get("ref") or "main").strip()
+    pr_body = str(pr.get("body") or "")
+    mergeable = pr.get("mergeable")
+    mergeable_state = str(pr.get("mergeable_state") or "").lower()
+
+    open_ok = pr_state == "open" and not is_draft
+    items.append((
+        open_ok,
+        "PR state",
+        f"Open and ready for review (`{head_sha[:7]}`)" if open_ok else f"PR must be open and non-draft (`state={pr_state}`, `draft={is_draft}`)",
+    ))
+
+    mergeable_ok = mergeable is True and mergeable_state not in ("dirty", "draft", "unknown")
+    items.append((
+        mergeable_ok,
+        "Mergeability",
+        f"`mergeable=true` (`{mergeable_state or 'clean'}`)" if mergeable_ok else f"PR is not cleanly mergeable (`mergeable={mergeable}`, `mergeable_state={mergeable_state or 'unknown'}`)",
+    ))
+
+    up_to_date_ok, up_to_date_detail = _check_up_to_date(
+        repo,
+        base_ref,
+        pr,
+        head_sha,
+        mergeable_state,
+        token,
+        api_fn=api_fn,
+    )
+    items.append((up_to_date_ok, f"Up-to-date with `{base_ref}`", up_to_date_detail))
+
+    if head_sha:
+        checks = evaluate_required_checks(repo, head_sha, eff_checks_token, api_fn=api_fn)
+        for cname, cinfo in checks["checks"].items():
+            items.append((
+                bool(cinfo["ok"]),
+                f"Required check `{cname}`",
+                f"`success` on `{head_sha[:7]}`" if cinfo["ok"] else f"`{cinfo['status']}` on `{head_sha[:7]}` (expected `success`)",
+            ))
+    else:
+        items.append((False, "Required checks", "Missing `head_sha` on PR"))
+
+    files = (
+        list_files_fn(repo, pr_number, token)
+        if list_files_fn is not None
+        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
+    )
+    existing = existing_tasks_fn() if existing_tasks_fn is not None else None
+    task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+
+    scope_ok = True
+    scope_detail = f"`{pr_kind}`" + (f" ({', '.join(f'`tasks/{t}`' for t in task_ids)})" if task_ids else "")
+    if pr_kind == "new task" and len(task_ids) != 1:
+        scope_ok = False
+        scope_detail = f"`new task` PR must modify exactly 1 task (found {len(task_ids)})"
+    items.append((scope_ok, "PR classification", scope_detail))
+
+    labels = {str(lbl.get("name", "")) for lbl in (pr.get("labels") or []) if isinstance(lbl, dict)}
+    ready_ok = "ready" in labels
+    items.append((
+        ready_ok,
+        "`ready` label",
+        "Label `ready` is present" if ready_ok else "Missing `ready` label (complete review and `/confirm` first)",
+    ))
+
+    rev = evaluate_pr_reviews(repo, pr_number, token, api_fn=api_fn, is_maintainer_fn=maint_fn)
+    if not rev["available"]:
+        items.append((False, "Formal reviews", "Could not fetch PR reviews from GitHub API"))
+    else:
+        if rev["changes_requested_by"]:
+            blockers = ", ".join(f"@{u}" for u in rev["changes_requested_by"])
+            items.append((False, "Formal reviews", f"Unresolved `CHANGES_REQUESTED` from {blockers}"))
+        elif pr_kind == "new task" and not rev["approvers"]:
+            items.append((False, "Formal reviews", "Missing collaborator `APPROVED` review"))
+        else:
+            who = ", ".join(f"@{u}" for u in rev["approvers"]) if rev["approvers"] else "no blocking reviews"
+            items.append((True, "Formal reviews", f"Approved ({who})" if rev["approvers"] else "No unresolved `CHANGES_REQUESTED`"))
+
+    confirm_info = None
+    if pr_kind == "new task":
+        confirm_info = find_provider_confirmation(
+            repo,
+            pr_number,
+            head_sha,
+            token,
+            api_fn=api_fn,
+            is_land_maintainer_fn=land_fn,
+        )
+        if confirm_info:
+            who = f"@{confirm_info['by']}"
+            if confirm_info.get("delegate"):
+                who += f" (for {confirm_info['delegate']})"
+            items.append((True, "Provider `/confirm`", f"Verified for exact commit `{head_sha[:7]}` by {who}"))
+        else:
+            items.append((
+                False,
+                "Provider `/confirm`",
+                f"Missing trusted `<!-- frontierwork-provider-confirm:sha={head_sha}:... -->` marker for current commit `{head_sha[:7]}`",
+            ))
+
+    task_id = task_ids[0] if len(task_ids) == 1 else ""
+    current_release = ""
+    if pr_kind == "new task" and task_id and head_sha:
+        toml_text = read_file(repo, f"tasks/{task_id}/task.toml", head_sha, token)
+        if not toml_text:
+            items.append((False, "`task.toml` release", f"Could not read `tasks/{task_id}/task.toml` at `{head_sha[:7]}`"))
+        else:
+            try:
+                cfg = tomllib.loads(toml_text)
+                current_release = str((cfg.get("metadata") or {}).get("release") or "")
+                rel_ok = current_release in ("candidate", "admitted")
+                rel_detail = (
+                    "`candidate` (will flip to `admitted`)"
+                    if current_release == "candidate"
+                    else ("Already `admitted` (no commit needed)" if current_release == "admitted" else f"Unexpected release `{current_release}`")
+                )
+                items.append((rel_ok, "`task.toml` release", rel_detail))
+            except Exception as exc:
+                items.append((False, "`task.toml` release", f"Failed to parse `task.toml`: {type(exc).__name__}"))
+
+    data_task_id = ""
+    if pr_kind == "new task" and task_id:
+        data_task_id = task_id
+    elif pr_kind == "task fix":
+        touched_data = [
+            m.group(1)
+            for item in files
+            if (m := DATA_JSON_PATH_RE.match(str(item.get("filename") or "")))
+        ]
+        if len(touched_data) == 1:
+            data_task_id = touched_data[0]
+        elif len(touched_data) > 1:
+            items.append((False, "External data (`data.json`)", "PR modifies `data.json` for multiple tasks; split into one task per PR"))
+
+    has_data_json = False
+    data_json = None
+    hf_info = None
+    if data_task_id and head_sha:
+        data_text = read_file(repo, f"tasks/{data_task_id}/data.json", head_sha, token)
+        if data_text:
+            has_data_json = True
+            try:
+                data_json = json.loads(data_text)
+                if not isinstance(data_json, dict) or not isinstance(data_json.get("parts"), dict):
+                    raise ValueError("missing parts object")
+                hf_info = inspect_hf_data_state(
+                    data_task_id,
+                    data_json,
+                    pr_body,
+                    hf_write_token or hf_read_token,
+                    opener=hf_opener,
+                )
+                items.append((bool(hf_info["ok"]), "HF `manifest.json` parity", hf_info["detail"]))
+            except Exception as exc:
+                items.append((False, "External data (`data.json`)", f"Invalid `tasks/{data_task_id}/data.json`: {exc}"))
+            if not dry_run and not hf_write_token:
+                items.append((
+                    False,
+                    "`HF_WRITE_TOKEN` secret",
+                    "Missing `HF_WRITE_TOKEN` in GitHub Environment `production-land`",
+                ))
+            elif dry_run:
+                tok_note = "configured" if hf_write_token else "not set in `production-land` (required for live `/land`)"
+                items.append((True, "`HF_WRITE_TOKEN` secret", f"Dry-run notice: {tok_note}"))
+
+    proposal = pr_overview.find_linked_proposal(repo, pr_body, token, api_fn=api_fn) if pr_kind == "new task" else None
+    all_ok = all(ok for ok, _, _ in items)
+    return {
+        "ok": all_ok,
+        "items": items,
+        "pr": pr,
+        "head_sha": head_sha,
+        "base_ref": base_ref,
+        "pr_kind": pr_kind,
+        "task_ids": task_ids,
+        "task_id": data_task_id or task_id,
+        "has_data_json": has_data_json,
+        "data_json": data_json,
+        "hf_info": hf_info,
+        "current_release": current_release,
+        "confirm_info": confirm_info,
+        "proposal": proposal,
+    }
+
+
+def _render_check_table(items: list[tuple[bool, str, str]]) -> list[str]:
+    lines = ["| Status | Check | Detail |", "|---|---|---|"]
+    for ok, name, detail in items:
+        lines.append(f"| {'✅' if ok else '❌'} | {name} | {detail} |")
+    return lines
+
+
+def render_preflight_report(plan: dict, *, pr_number: int, actor: str, dry_run: bool, run_url: str = "") -> str:
+    passed = bool(plan.get("ok"))
+    if dry_run and passed:
+        heading = f"### `/land --dry-run` Preflight Passed — PR #{pr_number}"
+    elif dry_run:
+        heading = f"### `/land --dry-run` Preflight Failed — PR #{pr_number}"
+    else:
+        heading = f"### `/land` Preflight Failed — PR #{pr_number}"
+
+    lines = [
+        heading,
+        "",
+        f"Triggered by @{actor.lstrip('@')}. No changes were applied to Hugging Face or GitHub.",
+        "",
+        *_render_check_table(plan.get("items") or []),
+    ]
+    if dry_run and passed:
+        steps: list[str] = []
+        if plan.get("has_data_json"):
+            hf_info = plan.get("hf_info") or {}
+            if hf_info.get("state") == "already_merged":
+                steps.append(f"Skip HF PR merge (`{DEFAULT_HF_REPO}` `main` already matches `data.json`).")
+            else:
+                steps.append(f"Merge HF PR `refs/pr/{hf_info.get('hf_pr_num')}` into `{DEFAULT_HF_REPO}` `main`.")
+            steps.append("Run `python3 skills/sync-data/sync.py publish-meta --direct` to refresh HF dataset card.")
+            steps.append(f"Verify `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+        if plan.get("pr_kind") == "new task":
+            if plan.get("current_release") == "admitted":
+                steps.append(f"`tasks/{plan['task_id']}/task.toml` already has `release = \"admitted\"` (no commit needed).")
+            else:
+                steps.append(
+                    f"Flip `[metadata].release` from `\"candidate\"` to `\"admitted\"` in `tasks/{plan['task_id']}/task.toml`, "
+                    "validate with trusted `python3 -m frontierwork validate` (zero PR-branch code execution), "
+                    "push commit to PR branch, and wait for `check` + `Proposal Gate`."
+                )
+        steps.append(f"Squash-merge PR #{pr_number} with exact `sha` match (`match_head_commit`).")
+        if plan.get("pr_kind") == "new task":
+            steps.append("Post landed summary on PR and update linked Discord Forum thread to **Merged / Admitted**.")
+        lines.extend(["", "**Planned execution steps on `/land`:**", *[f"{i}. {s}" for i, s in enumerate(steps, 1)]])
+    if run_url:
+        lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_fork_fallback_comment(
+    *,
+    pr_number: int,
+    task_id: str,
+    head_ref: str,
+    hf_completed: bool,
+    reason: str,
+    run_url: str = "",
+) -> str:
+    hf_note = (
+        f"Steps 1–3 on `{DEFAULT_HF_REPO}` `main` already succeeded and verified; re-running `/land` will skip HF merge idempotently."
+        if hf_completed
+        else "No GitHub merge was performed."
+    )
+    lines = [
+        f"### `/land` Paused — Cannot Push `release = \"admitted\"` to PR Branch",
+        "",
+        f"Could not push the `[metadata].release = \"admitted\"` commit to branch `{head_ref}` on PR #{pr_number}: {reason}",
+        "",
+        hf_note,
+        "",
+        "**Fallback (3 lines on the PR branch):**",
+        "```bash",
+        f'python3 -c \'from pathlib import Path; p=Path("tasks/{task_id}/task.toml"); p.write_text(p.read_text().replace("release = \\"candidate\\"", "release = \\"admitted\\"", 1))\'',
+        f'git add tasks/{task_id}/task.toml && git commit -m "chore(tasks): mark {task_id} as admitted" && git push',
+        f"# Once CI is green on the new commit, comment /confirm (if needed) and /land on PR #{pr_number}",
+        "```",
+    ]
+    if run_url:
+        lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
+    return "\n".join(lines).strip() + "\n"
+
+
+def _clean_check_env() -> dict[str, str]:
+    env: dict[str, str] = {"PYTHONDONTWRITEBYTECODE": "1"}
+    for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SYSTEMROOT"):
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    return env
+
+
+def _git_auth_header(token: str) -> str:
+    encoded = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    return f"AUTHORIZATION: basic {encoded}"
+
+
+def run_publish_meta(repo_root: Path, hf_write_token: str) -> tuple[bool, str]:
+    env = _clean_check_env()
+    env["HF_TOKEN"] = hf_write_token
+    env["HUGGING_FACE_HUB_TOKEN"] = hf_write_token
+    done = subprocess.run(
+        [sys.executable, "-B", str(repo_root / "skills" / "sync-data" / "sync.py"), "publish-meta", "--direct"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    output = (done.stderr or done.stdout or "").strip()
+    return done.returncode == 0, output[-1200:]
+
+
+def validate_modified_task(repo_root: Path, task_dir: Path, *, run_fn=subprocess.run) -> tuple[bool, str]:
+    checked = run_fn(
+        [sys.executable, "-B", "-m", "frontierwork", "validate", str(task_dir)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        env=_clean_check_env(),
+    )
+    if checked.returncode != 0:
+        detail = (checked.stderr or checked.stdout or "").strip()[-1000:]
+        return False, f"`python3 -m frontierwork validate` failed after setting release = \"admitted\":\n```\n{detail}\n```"
+    if (task_dir / "admission.json").is_file():
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from frontierwork import record as fw_record
+
+        recorded = fw_record.load(task_dir)
+        if not isinstance(recorded, dict) or recorded.get("content_sha256") != fw_record.content_hash(task_dir):
+            return False, "`admission.json` `content_sha256` mismatch after setting release = \"admitted\"."
+    return True, ""
+
+
+def push_admitted_release_commit(
+    *,
+    repo: str,
+    pr: dict,
+    task_id: str,
+    expected_head_sha: str,
+    token: str,
+    repo_root: Path = REPO_ROOT,
+    validate_task_fn=validate_modified_task,
+) -> str:
+    head = pr.get("head") or {}
+    head_ref = str(head.get("ref") or "").strip()
+    head_repo = head.get("repo") or {}
+    head_full = str(head_repo.get("full_name") or "").strip()
+    head_url = str(head_repo.get("clone_url") or (f"https://github.com/{head_full}.git" if head_full else "")).strip()
+    if not head_ref or not head_full or not head_url:
+        raise ForkPushBlockedError("PR head repository or branch is unavailable (fork may have been deleted).")
+    if not head_url.startswith("https://github.com/") or any(ch.isspace() for ch in head_url):
+        raise LandStepError(f"Refusing to clone untrusted PR head URL: `{head_url}`.")
+    if head_ref.startswith("-") or any(ch.isspace() for ch in head_ref):
+        raise LandStepError(f"Refusing invalid PR branch name: `{head_ref}`.")
+    is_fork = head_full.lower() != repo.lower()
+    if is_fork and not pr.get("maintainer_can_modify"):
+        raise ForkPushBlockedError("Fork PR does not have 'Allow edits by maintainers' enabled.")
+
+    auth_arg = f"http.https://github.com/.extraheader={_git_auth_header(token)}"
+    git_env = _clean_check_env()
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
+
+    with tempfile.TemporaryDirectory(prefix="fw-land-") as tmp:
+        work = Path(tmp) / "repo"
+        cloned = subprocess.run(
+            ["git", "-c", auth_arg, "clone", "--depth", "1", "--branch", head_ref, "--", head_url, str(work)],
+            capture_output=True,
+            text=True,
+            env=git_env,
+        )
+        if cloned.returncode != 0:
+            raise LandStepError(f"git clone failed: {(cloned.stderr or cloned.stdout).strip()[-600:]}")
+
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, env=git_env)
+        actual_sha = rev.stdout.strip()
+        if actual_sha != expected_head_sha:
+            raise LandStepError(
+                f"PR branch `{head_ref}` moved concurrently (`{actual_sha[:7]}` != expected `{expected_head_sha[:7]}`); aborting before push."
+            )
+
+        toml_path = work / "tasks" / task_id / "task.toml"
+        if not toml_path.is_file():
+            raise LandStepError(f"Missing `tasks/{task_id}/task.toml` on branch `{head_ref}`.")
+        updated, changed = flip_release_to_admitted(toml_path.read_text(encoding="utf-8"))
+        if not changed:
+            return actual_sha
+        toml_path.write_text(updated, encoding="utf-8")
+
+        val_ok, val_err = validate_task_fn(repo_root, work / "tasks" / task_id)
+        if not val_ok:
+            raise LandStepError(val_err)
+
+        subprocess.run(["git", "config", "user.name", "frontierwork-bot"], cwd=work, check=True, env=git_env)
+        subprocess.run(
+            ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+            cwd=work,
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(["git", "add", f"tasks/{task_id}/task.toml"], cwd=work, check=True, env=git_env)
+        subprocess.run(
+            ["git", "commit", "-m", f"chore(tasks): mark {task_id} as admitted"],
+            cwd=work,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=git_env,
+        )
+        pushed = subprocess.run(
+            ["git", "-c", auth_arg, "push", "origin", f"HEAD:refs/heads/{head_ref}"],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            env=git_env,
+        )
+        if pushed.returncode != 0:
+            err = (pushed.stderr or pushed.stdout or "").strip()[-600:]
+            raise ForkPushBlockedError(f"git push rejected on `{head_full}:{head_ref}` ({err})")
+        new_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, env=git_env)
+        return new_rev.stdout.strip()
+
+
+def wait_for_required_checks(
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    api_fn=gh_api,
+    sleep_fn=time.sleep,
+    time_fn=time.monotonic,
+    timeout_s: float = 600.0,
+    poll_interval_s: float = 10.0,
+    has_land_bot_token: bool = True,
+    no_trigger_grace_s: float = 45.0,
+) -> tuple[bool, str]:
+    deadline = time_fn() + timeout_s
+    start = time_fn()
+    while True:
+        res = evaluate_required_checks(repo, head_sha, token, api_fn=api_fn)
+        if res["ok"]:
+            return True, f"All required checks (`check`, `Proposal Gate`) passed on `{head_sha[:7]}`."
+        if res["any_failed"]:
+            failed = ", ".join(f"`{k}`={v['status']}" for k, v in res["checks"].items() if not v["ok"])
+            return False, f"Required check(s) failed on `{head_sha[:7]}`: {failed}."
+        now = time_fn()
+        if not has_land_bot_token and res["total_runs"] == 0 and (now - start) >= no_trigger_grace_s:
+            return (
+                False,
+                f"No CI check runs appeared on `{head_sha[:7]}` after {int(now - start)}s. "
+                "GitHub does not trigger workflows from commits pushed with default `GITHUB_TOKEN`; "
+                "configure `LAND_BOT_TOKEN` in Environment `production-land` (or re-trigger CI on the PR branch, then re-run `/confirm` and `/land`).",
+            )
+        if now >= deadline:
+            pending = ", ".join(f"`{k}`={v['status']}" for k, v in res["checks"].items() if not v["ok"])
+            return False, f"Timed out waiting for required checks on `{head_sha[:7]}` ({pending})."
+        sleep_fn(poll_interval_s)
+
+
+def execute_land(
+    repo: str,
+    pr_number: int,
+    actor: str,
+    token: str,
+    *,
+    checks_token: str | None = None,
+    dry_run: bool = False,
+    hf_read_token: str = "",
+    hf_write_token: str = "",
+    has_land_bot_token: bool = True,
+    discord_webhook: str | None = None,
+    run_url: str = "",
+    repo_root: Path = REPO_ROOT,
+    api_fn=gh_api,
+    hf_opener=None,
+    is_maintainer_fn=None,
+    is_land_maintainer_fn=None,
+    list_files_fn=None,
+    existing_tasks_fn=pr_overview.existing_tasks_on_base,
+    fetch_file_fn=None,
+    publish_meta_fn=run_publish_meta,
+    push_admitted_fn=push_admitted_release_commit,
+    discord_post_fn=discord_notify.post_thread_embed,
+    sleep_fn=time.sleep,
+    time_fn=time.monotonic,
+    ci_timeout_s: float = 600.0,
+    ci_poll_interval_s: float = 10.0,
+) -> int:
+    eff_checks_token = (checks_token or "").strip() or token
+    secrets_to_scrub = [
+        token,
+        eff_checks_token,
+        _git_auth_header(token) if token else "",
+        base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii") if token else "",
+        hf_read_token,
+        hf_write_token,
+        discord_webhook or "",
+        os.environ.get("DISCORD_WEBHOOK_URL", ""),
+    ]
+
+    def _post_err(title: str, detail: str) -> None:
+        safe = scrub_secrets(detail, secrets_to_scrub)
+        body = f"### {title}\n\n{safe}\n"
+        if run_url:
+            body += f"\n<sub>[Workflow run]({run_url})</sub>\n"
+        post_canary_comment(repo, pr_number, body, token, api_fn=api_fn)
+
+    plan = run_preflight(
+        repo,
+        pr_number,
+        actor,
+        token,
+        checks_token=eff_checks_token,
+        dry_run=dry_run,
+        hf_read_token=hf_read_token,
+        hf_write_token=hf_write_token,
+        api_fn=api_fn,
+        hf_opener=hf_opener,
+        is_maintainer_fn=is_maintainer_fn,
+        is_land_maintainer_fn=is_land_maintainer_fn,
+        list_files_fn=list_files_fn,
+        existing_tasks_fn=existing_tasks_fn,
+        fetch_file_fn=fetch_file_fn,
+        sleep_fn=sleep_fn,
+    )
+    if not plan["ok"]:
+        report = scrub_secrets(
+            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=dry_run, run_url=run_url),
+            secrets_to_scrub,
+        )
+        post_canary_comment(repo, pr_number, report, token, api_fn=api_fn)
+        return 1
+
+    if dry_run:
+        report = scrub_secrets(
+            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=True, run_url=run_url),
+            secrets_to_scrub,
+        )
+        post_canary_comment(repo, pr_number, report, token, api_fn=api_fn)
+        return 0
+
+    pr = plan["pr"]
+    pr_title = str(pr.get("title") or f"PR #{pr_number}")
+    pr_url = str(pr.get("html_url") or f"https://github.com/{repo}/pull/{pr_number}")
+    head_sha = plan["head_sha"]
+    pr_kind = plan["pr_kind"]
+    task_id = plan["task_id"]
+    completed_steps: list[str] = []
+    hf_completed = False
+    hf_summary = ""
+
+    if plan["has_data_json"]:
+        hf_info = plan["hf_info"] or {}
+        if hf_info.get("state") == "already_merged":
+            completed_steps.append(f"HF PR merge skipped (`{DEFAULT_HF_REPO}` `main` already matched `data.json`).")
+        else:
+            hf_pr_num = int(hf_info["hf_pr_num"])
+            mcode, mresp = merge_hf_pr(
+                DEFAULT_HF_REPO,
+                hf_pr_num,
+                hf_write_token,
+                comment=f"Merged via FrontierWork /land for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
+                opener=hf_opener,
+            )
+            if not (200 <= mcode < 300 or mcode == 409):
+                _post_err(
+                    f"`/land` Failed at Step 1 (HF PR Merge) — PR #{pr_number}",
+                    f"Could not merge HF PR `refs/pr/{hf_pr_num}` on `{DEFAULT_HF_REPO}` (HTTP {mcode}): `{mresp}`",
+                )
+                return 1
+            completed_steps.append(f"Merged HF PR `refs/pr/{hf_pr_num}` into `{DEFAULT_HF_REPO}` `main`.")
+
+        meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token)
+        if not meta_ok:
+            _post_err(
+                f"`/land` Failed at Step 2 (HF Dataset Card Refresh) — PR #{pr_number}",
+                f"`skills/sync-data/sync.py publish-meta --direct` failed:\n```\n{meta_out}\n```",
+            )
+            return 1
+        completed_steps.append("Refreshed HF dataset metadata (`skills/sync-data/sync.py publish-meta --direct`).")
+
+        main_ok = False
+        main_msg = ""
+        for attempt in range(3):
+            main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+                task_id,
+                plan["data_json"],
+                DEFAULT_HF_REPO,
+                "main",
+                hf_write_token,
+                opener=hf_opener,
+            )
+            if main_ok:
+                break
+            if attempt < 2:
+                sleep_fn(2)
+        if not main_ok:
+            _post_err(
+                f"`/land` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
+                f"Manifest verification on `{DEFAULT_HF_REPO}` `main` failed after merge: {main_msg}",
+            )
+            return 1
+        hf_completed = True
+        hf_summary = f"Verified on `{DEFAULT_HF_REPO}` `main` ({main_msg})"
+        completed_steps.append(f"Verified `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+
+    merge_sha = head_sha
+    if pr_kind == "new task":
+        if plan["current_release"] == "admitted":
+            completed_steps.append(f"`tasks/{task_id}/task.toml` already had `release = \"admitted\"`.")
+        else:
+            head_ref = str((pr.get("head") or {}).get("ref") or "")
+            try:
+                new_sha = push_admitted_fn(
+                    repo=repo,
+                    pr=pr,
+                    task_id=task_id,
+                    expected_head_sha=head_sha,
+                    token=token,
+                    repo_root=repo_root,
+                )
+            except ForkPushBlockedError as exc:
+                fallback_md = scrub_secrets(
+                    render_fork_fallback_comment(
+                        pr_number=pr_number,
+                        task_id=task_id,
+                        head_ref=head_ref,
+                        hf_completed=hf_completed,
+                        reason=str(exc),
+                        run_url=run_url,
+                    ),
+                    secrets_to_scrub,
+                )
+                post_canary_comment(repo, pr_number, fallback_md, token, api_fn=api_fn)
+                return 1
+            except Exception as exc:
+                _post_err(
+                    f"`/land` Failed at Step 4 (`release = \"admitted\"`) — PR #{pr_number}",
+                    f"Failed while preparing admitted release commit: {exc}",
+                )
+                return 1
+            if new_sha != head_sha:
+                merge_sha = new_sha
+                completed_steps.append(f"Committed `[metadata].release = \"admitted\"` (`{merge_sha[:7]}`) to `{head_ref}`.")
+                ci_ok, ci_msg = wait_for_required_checks(
+                    repo,
+                    merge_sha,
+                    eff_checks_token,
+                    api_fn=api_fn,
+                    sleep_fn=sleep_fn,
+                    time_fn=time_fn,
+                    timeout_s=ci_timeout_s,
+                    poll_interval_s=ci_poll_interval_s,
+                    has_land_bot_token=has_land_bot_token,
+                )
+                if not ci_ok:
+                    _post_err(
+                        f"`/land` Failed at Step 4 (Post-Bump CI Wait) — PR #{pr_number}",
+                        ci_msg,
+                    )
+                    return 1
+                completed_steps.append(ci_msg)
+
+    merge_code, merge_resp = api_fn(
+        f"repos/{repo}/pulls/{pr_number}/merge",
+        token,
+        method="PUT",
+        body={
+            "merge_method": "squash",
+            "sha": merge_sha,
+            "commit_title": f"{pr_title} (#{pr_number})",
+        },
+    )
+    if merge_code != 200 or not isinstance(merge_resp, dict) or not merge_resp.get("merged"):
+        msg = merge_resp.get("message") if isinstance(merge_resp, dict) else str(merge_resp)
+        _post_err(
+            f"`/land` Failed at Step 5 (GitHub Squash-Merge) — PR #{pr_number}",
+            f"Squash-merge rejected for exact commit `{merge_sha}` (HTTP {merge_code}): `{msg}`",
+        )
+        return 1
+    merged_sha = str(merge_resp.get("sha") or merge_sha)
+    completed_steps.append(f"Squash-merged PR #{pr_number} into `{plan['base_ref']}` (merge commit `{merged_sha[:12]}`).")
+
+    land_marker = f"<!-- frontierwork-pr-landed:sha={merged_sha}:by={sanitize_marker_value(actor, 64)} -->"
+    summary_lines = [
+        land_marker,
+        f"### PR #{pr_number} Landed" + (" & Admitted" if pr_kind == "new task" else ""),
+        "",
+        f"Landed by @{actor.lstrip('@')} (`{pr_kind}`) into `{plan['base_ref']}` at commit `{merged_sha}`.",
+        "",
+        *[f"- ✅ {step}" for step in completed_steps],
+    ]
+    if run_url:
+        summary_lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
+    post_canary_comment(
+        repo,
+        pr_number,
+        scrub_secrets("\n".join(summary_lines).strip() + "\n", secrets_to_scrub),
+        token,
+        api_fn=api_fn,
+    )
+
+    proposal = plan.get("proposal")
+    if isinstance(proposal, dict) and proposal.get("number"):
+        webhook = os.environ.get("DISCORD_WEBHOOK_URL", "") if discord_webhook is None else discord_webhook
+        if webhook.strip():
+            _, thread_id = find_proposal_discord_thread(repo, int(proposal["number"]), token, api_fn=api_fn)
+            if thread_id:
+                embed = discord_notify.build_pr_landed_embed(
+                    pr_number=pr_number,
+                    pr_title=pr_title,
+                    pr_url=pr_url,
+                    merge_sha=merged_sha,
+                    actor=actor,
+                    task_id=task_id,
+                    hf_status=hf_summary,
+                )
+                discord_post_fn(webhook, thread_id=thread_id, embed=embed)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pr_land.py")
+    parser.add_argument("--mode", choices=("gate", "land"), required=True)
+    args = parser.parse_args(argv)
+
+    token = os.environ.get("GH_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo:
+        print("Missing GH_TOKEN or GITHUB_REPOSITORY", file=sys.stderr)
+        return 1
+
+    if args.mode == "gate":
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+        event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+        if not event_path:
+            _write_output({"should_run": "false"})
+            return 0
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        return run_gate(
+            repo,
+            event_name,
+            event,
+            token,
+            github_actor=os.environ.get("GITHUB_ACTOR", "").strip(),
+        )
+
+    pr_number = int(os.environ.get("PR_NUMBER", "0").strip() or "0")
+    dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+    actor = os.environ.get("LAND_ACTOR", "").strip()
+    checks_token = os.environ.get("GH_CHECKS_TOKEN", "").strip() or token
+    hf_write_token = os.environ.get("HF_WRITE_TOKEN", "").strip()
+    hf_read_token = os.environ.get("HF_TOKEN", "").strip()
+    has_land_bot = os.environ.get("HAS_LAND_BOT_TOKEN", "true").strip().lower() != "false"
+    run_url = os.environ.get("RUN_URL", "").strip()
+    if pr_number <= 0:
+        print("Missing PR_NUMBER", file=sys.stderr)
+        return 1
+    return execute_land(
+        repo,
+        pr_number,
+        actor,
+        token,
+        checks_token=checks_token,
+        dry_run=dry_run,
+        hf_read_token=hf_read_token,
+        hf_write_token=hf_write_token,
+        has_land_bot_token=has_land_bot,
+        run_url=run_url,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
