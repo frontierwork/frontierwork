@@ -22,6 +22,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from common import (
+    LAND_REQUIRED_CHECKS,
+    REQUIRED_CHECKS,
     USER_AGENT,
     evaluate_pr_reviews,
     evaluate_required_checks,
@@ -554,8 +556,23 @@ def run_preflight(
     )
     items.append((up_to_date_ok, f"Up-to-date with `{base_ref}`", up_to_date_detail))
 
+    files = (
+        list_files_fn(repo, pr_number, token)
+        if list_files_fn is not None
+        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
+    )
+    existing = existing_tasks_fn() if existing_tasks_fn is not None else None
+    task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+
     if head_sha:
-        checks = evaluate_required_checks(repo, head_sha, eff_checks_token, api_fn=api_fn)
+        preflight_required = REQUIRED_CHECKS if pr_kind == "new task" else LAND_REQUIRED_CHECKS
+        checks = evaluate_required_checks(
+            repo,
+            head_sha,
+            eff_checks_token,
+            api_fn=api_fn,
+            required=preflight_required,
+        )
         for cname, cinfo in checks["checks"].items():
             items.append((
                 bool(cinfo["ok"]),
@@ -564,14 +581,6 @@ def run_preflight(
             ))
     else:
         items.append((False, "Required checks", "Missing `head_sha` on PR"))
-
-    files = (
-        list_files_fn(repo, pr_number, token)
-        if list_files_fn is not None
-        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
-    )
-    existing = existing_tasks_fn() if existing_tasks_fn is not None else None
-    task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
 
     scope_ok = True
     scope_detail = f"`{pr_kind}`" + (f" ({', '.join(f'`tasks/{t}`' for t in task_ids)})" if task_ids else "")
@@ -743,12 +752,15 @@ def render_preflight_report(plan: dict, *, pr_number: int, actor: str, dry_run: 
             steps.append(f"Verify `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
         if plan.get("pr_kind") == "new task":
             if plan.get("current_release") == "admitted":
-                steps.append(f"`tasks/{plan['task_id']}/task.toml` already has `release = \"admitted\"` (no commit needed).")
+                steps.append(
+                    f"`tasks/{plan['task_id']}/task.toml` already has `release = \"admitted\"` "
+                    "(no commit needed; re-trigger and wait for `Land Gate` if not already green)."
+                )
             else:
                 steps.append(
                     f"Flip `[metadata].release` from `\"candidate\"` to `\"admitted\"` in `tasks/{plan['task_id']}/task.toml`, "
                     "validate with trusted `python3 -m frontierwork validate` (zero PR-branch code execution), "
-                    "push commit to PR branch, and wait for `check` + `Proposal Gate`."
+                    "push commit to PR branch, and wait for `check` + `Proposal Gate` + `Land Gate`."
                 )
         steps.append(f"Squash-merge PR #{pr_number} with exact `sha` match (`match_head_commit`).")
         if plan.get("pr_kind") == "new task":
@@ -932,6 +944,39 @@ def push_admitted_release_commit(
         return new_rev.stdout.strip()
 
 
+def rerun_land_gate_workflow(
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    api_fn=gh_api,
+) -> tuple[bool, int | None, str]:
+    code, payload = api_fn(
+        f"repos/{repo}/actions/workflows/land-gate.yml/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=10",
+        token,
+    )
+    if code != 200 or not isinstance(payload, dict):
+        return False, None, f"Could not list `land-gate.yml` workflow runs on `{head_sha[:7]}` (HTTP {code})"
+    runs = [r for r in (payload.get("workflow_runs") or []) if isinstance(r, dict)]
+    if not runs:
+        return False, None, f"No `land-gate.yml` workflow run found on `{head_sha[:7]}` to re-trigger"
+    failed_runs = [
+        r
+        for r in runs
+        if str(r.get("status") or "").lower() == "completed" and str(r.get("conclusion") or "").lower() != "success"
+    ]
+    candidates = failed_runs or runs
+    target = max(candidates, key=lambda r: int(r.get("id") or 0))
+    run_id = int(target.get("id") or 0)
+    if run_id <= 0:
+        return False, None, f"Invalid `land-gate.yml` workflow run id on `{head_sha[:7]}`"
+    rc, resp = api_fn(f"repos/{repo}/actions/runs/{run_id}/rerun", token, method="POST")
+    if not (200 <= rc < 300):
+        msg = resp.get("message") if isinstance(resp, dict) else str(resp)
+        return False, run_id, f"GitHub rerun API rejected run `{run_id}` (HTTP {rc}: {msg})"
+    return True, run_id, f"Re-triggered `Land Gate` workflow run `{run_id}` on `{head_sha[:7]}`."
+
+
 def wait_for_required_checks(
     repo: str,
     head_sha: str,
@@ -944,13 +989,26 @@ def wait_for_required_checks(
     poll_interval_s: float = 10.0,
     has_land_bot_token: bool = True,
     no_trigger_grace_s: float = 45.0,
+    required: tuple[tuple[str, tuple[str, ...]], ...] = LAND_REQUIRED_CHECKS,
+    ignore_failed_run_ids: set[int] | frozenset[int] | None = None,
+    rerun_grace_s: float = 60.0,
 ) -> tuple[bool, str]:
     deadline = time_fn() + timeout_s
     start = time_fn()
+    check_names = ", ".join(f"`{label}`" for label, _ in required)
     while True:
-        res = evaluate_required_checks(repo, head_sha, token, api_fn=api_fn)
+        now = time_fn()
+        active_ignore = ignore_failed_run_ids if (ignore_failed_run_ids and (now - start) < rerun_grace_s) else None
+        res = evaluate_required_checks(
+            repo,
+            head_sha,
+            token,
+            api_fn=api_fn,
+            required=required,
+            ignore_failed_run_ids=active_ignore,
+        )
         if res["ok"]:
-            return True, f"All required checks (`check`, `Proposal Gate`) passed on `{head_sha[:7]}`."
+            return True, f"All required checks ({check_names}) passed on `{head_sha[:7]}`."
         if res["any_failed"]:
             failed = ", ".join(f"`{k}`={v['status']}" for k, v in res["checks"].items() if not v["ok"])
             return False, f"Required check(s) failed on `{head_sha[:7]}`: {failed}."
@@ -1153,24 +1211,51 @@ def execute_land(
             if new_sha != head_sha:
                 merge_sha = new_sha
                 completed_steps.append(f"Committed `[metadata].release = \"admitted\"` (`{merge_sha[:7]}`) to `{head_ref}`.")
-                ci_ok, ci_msg = wait_for_required_checks(
+        stale_land_ids: set[int] = set()
+        if merge_sha == head_sha:
+            pre_land = evaluate_required_checks(
+                repo,
+                merge_sha,
+                eff_checks_token,
+                api_fn=api_fn,
+                required=LAND_REQUIRED_CHECKS,
+            )
+            land_info = (pre_land.get("checks") or {}).get("Land Gate") or {}
+            if not pre_land.get("api_error") and not land_info.get("ok") and land_info.get("status") not in ("pending", "missing"):
+                stale_land_ids = set(land_info.get("failed_run_ids") or ())
+                rerun_ok, _, rerun_msg = rerun_land_gate_workflow(
                     repo,
                     merge_sha,
                     eff_checks_token,
                     api_fn=api_fn,
-                    sleep_fn=sleep_fn,
-                    time_fn=time_fn,
-                    timeout_s=ci_timeout_s,
-                    poll_interval_s=ci_poll_interval_s,
-                    has_land_bot_token=has_land_bot_token,
                 )
-                if not ci_ok:
+                if not rerun_ok:
                     _post_err(
-                        f"`/land` Failed at Step 4 (Post-Bump CI Wait) — PR #{pr_number}",
-                        ci_msg,
+                        f"`/land` Failed at Step 4 (Re-trigger `Land Gate`) — PR #{pr_number}",
+                        f"{rerun_msg}. Manually re-run the `Land Gate` workflow on PR #{pr_number}, then re-run `/land`.",
                     )
                     return 1
-                completed_steps.append(ci_msg)
+                completed_steps.append(rerun_msg)
+        ci_ok, ci_msg = wait_for_required_checks(
+            repo,
+            merge_sha,
+            eff_checks_token,
+            api_fn=api_fn,
+            sleep_fn=sleep_fn,
+            time_fn=time_fn,
+            timeout_s=ci_timeout_s,
+            poll_interval_s=ci_poll_interval_s,
+            has_land_bot_token=has_land_bot_token,
+            required=LAND_REQUIRED_CHECKS,
+            ignore_failed_run_ids=stale_land_ids,
+        )
+        if not ci_ok:
+            _post_err(
+                f"`/land` Failed at Step 4 (Post-Bump CI Wait) — PR #{pr_number}",
+                ci_msg,
+            )
+            return 1
+        completed_steps.append(ci_msg)
 
     merge_code, merge_resp = api_fn(
         f"repos/{repo}/pulls/{pr_number}/merge",
