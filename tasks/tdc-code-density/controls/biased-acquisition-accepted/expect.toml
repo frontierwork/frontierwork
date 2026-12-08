@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Exports candidate tables even when acquisition.mode is biased FIRST_NONZERO_TRANSACTION."
+fails = ["data-quality"]

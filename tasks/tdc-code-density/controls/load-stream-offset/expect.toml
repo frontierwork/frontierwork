@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Offsets exported RTL load_vectors.txt values by +1 while leaving table.json unchanged."
+fails = ["density-analysis"]
