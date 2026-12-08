@@ -1,4 +1,4 @@
-FROM localhost/frontierwork/linux:24.04-c6b23254109f
+FROM localhost/frontierwork/linux:24.04-35cd15a26ac0
 
 COPY entrypoint.sh setup.s[h] ready.s[h] /opt/fw-env/
 COPY workspace/ /root/code/vibclean/
