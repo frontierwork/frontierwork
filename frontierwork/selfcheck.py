@@ -62,6 +62,7 @@ WORKFLOWS = ".github/workflows"
 ALLOWED_WORKFLOWS = frozenset({
     "check.yml",
     "proposal-gate.yml",
+    "land-gate.yml",
     "proposal-review.yml",
     "task-pr-overview.yml",
     "review-labels.yml",

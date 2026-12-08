@@ -82,8 +82,8 @@ A reviewer judges a change by what it attaches, without reading every line.
 - Always branch short descriptive topic branches off `main` (`feat/<task-id>`,
   `fix/<topic>`, `feat/tooling-...`); never create `develop`/`release` branches
   (`main` stays always deployable, enforced by the `Protect main` ruleset:
-  squash-only, up-to-date, green `check` + `proposal-gate`, auto-delete
-  branches).
+  squash-only, up-to-date, green `check` + `proposal-gate` + `land-gate`,
+  auto-delete branches).
 - Push early and open PRs early (as draft when WIP) for CI feedback and
   discussion; avoid force-pushing public PR branches once reviewers have
   commented.
