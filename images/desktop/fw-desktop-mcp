@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+SERVER_INFO = {"name": "fw-desktop-mcp", "version": "0.1.0"}
+DEFAULT_DISPLAY = ":1"
+BUTTON_MAP = {"left": "1", "middle": "2", "right": "3"}
+SCROLL_MAP = {"up": "4", "down": "5", "left": "6", "right": "7"}
+KEY_ALIASES = {
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "bs": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+    "insert": "Insert",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Page_Up",
+    "page_up": "Page_Up",
+    "pgup": "Page_Up",
+    "pagedown": "Page_Down",
+    "page_down": "Page_Down",
+    "pgdn": "Page_Down",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+    "super": "Super_L",
+    "meta": "Super_L",
+    "cmd": "Super_L",
+    "win": "Super_L",
+    "capslock": "Caps_Lock",
+    "caps_lock": "Caps_Lock",
+}
+MODIFIER_KEY_MAP = {
+    "ctrl": "Control_L",
+    "control": "Control_L",
+    "alt": "Alt_L",
+    "shift": "Shift_L",
+    "super": "Super_L",
+    "meta": "Super_L",
+    "cmd": "Super_L",
+}
+MIME_MAP = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+WM_BOOTSTRAPPED = False
+
+
+def _display() -> str:
+    return os.environ.get("DISPLAY") or DEFAULT_DISPLAY
+
+
+def _xenv() -> dict[str, str]:
+    env = dict(os.environ)
+    env["DISPLAY"] = _display()
+    return env
+
+
+def _run(cmd: list[str], timeout: float = 15.0, input_bytes: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        env=_xenv(),
+        input=input_bytes,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+
+
+def _display_geometry() -> tuple[int, int]:
+    proc = _run(["xdotool", "getdisplaygeometry"], timeout=5.0)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"X11 display {_display()} is not reachable: {err or 'xdotool failed'}")
+    parts = proc.stdout.decode("utf-8", "replace").split()
+    if len(parts) < 2:
+        raise RuntimeError(f"Unexpected xdotool geometry output: {parts!r}")
+    return int(parts[0]), int(parts[1])
+
+
+def _ensure_wm() -> bool:
+    global WM_BOOTSTRAPPED
+    _display_geometry()
+    if not shutil.which("wmctrl"):
+        return False
+    check = _run(["wmctrl", "-m"], timeout=3.0)
+    if check.returncode == 0:
+        WM_BOOTSTRAPPED = True
+        return True
+    if WM_BOOTSTRAPPED:
+        return False
+    WM_BOOTSTRAPPED = True
+    xfwm4 = shutil.which("xfwm4")
+    if not xfwm4:
+        return False
+    dbus_launch = shutil.which("dbus-launch")
+    cmd = [dbus_launch, "--exit-with-session", xfwm4, f"--display={_display()}"] if dbus_launch else [xfwm4, f"--display={_display()}"]
+    subprocess.Popen(
+        cmd,
+        env=_xenv(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if _run(["wmctrl", "-m"], timeout=2.0).returncode == 0:
+            return True
+        time.sleep(0.15)
+    return False
+
+
+def _cursor_location() -> dict[str, int] | None:
+    proc = _run(["xdotool", "getmouselocation", "--shell"], timeout=3.0)
+    if proc.returncode != 0:
+        return None
+    vals: dict[str, int] = {}
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        key, _, val = line.partition("=")
+        if key in ("X", "Y") and val.strip().lstrip("-").isdigit():
+            vals[key.lower()] = int(val.strip())
+    return vals if "x" in vals and "y" in vals else None
+
+
+def _active_window() -> dict[str, Any] | None:
+    proc = _run(["xdotool", "getactivewindow"], timeout=3.0)
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.decode("utf-8", "replace").strip()
+    if not raw.isdigit():
+        return None
+    wid = int(raw)
+    name_proc = _run(["xdotool", "getwindowname", str(wid)], timeout=3.0)
+    title = name_proc.stdout.decode("utf-8", "replace").strip() if name_proc.returncode == 0 else ""
+    return {"id": f"0x{wid:08x}", "title": title}
+
+
+def _list_windows() -> list[dict[str, Any]]:
+    _ensure_wm()
+    proc = _run(["wmctrl", "-lGp"], timeout=5.0)
+    if proc.returncode != 0:
+        return []
+    windows: list[dict[str, Any]] = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split(None, 8)
+        if len(parts) < 8:
+            continue
+        title = parts[8] if len(parts) > 8 else ""
+        try:
+            windows.append({
+                "id": parts[0],
+                "desktop": int(parts[1]),
+                "pid": int(parts[2]),
+                "x": int(parts[3]),
+                "y": int(parts[4]),
+                "width": int(parts[5]),
+                "height": int(parts[6]),
+                "title": title,
+            })
+        except ValueError:
+            continue
+    return windows
+
+
+def _normalize_key(keys: str) -> str:
+    tokens = [tok.strip() for tok in keys.split("+") if tok.strip()]
+    if not tokens:
+        raise ValueError("keys must be a non-empty string")
+    normalized: list[str] = []
+    for tok in tokens:
+        low = tok.lower()
+        if low in KEY_ALIASES:
+            normalized.append(KEY_ALIASES[low])
+        elif re.fullmatch(r"f([1-9]|1[0-2])", low):
+            normalized.append(low.upper())
+        else:
+            normalized.append(tok)
+    return "+".join(normalized)
+
+
+def _capture_screenshot(
+    region: dict[str, Any] | None = None,
+    fmt: str = "png",
+    quality: int = 85,
+    annotate_cursor: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    width, height = _display_geometry()
+    fmt_clean = (fmt or "png").lower()
+    if fmt_clean == "jpg":
+        fmt_clean = "jpeg"
+    if fmt_clean not in MIME_MAP:
+        raise ValueError(f"Unsupported format {fmt!r}; expected png, jpeg, or webp")
+    quality_clamped = max(10, min(100, int(quality)))
+    cursor = _cursor_location()
+
+    cmd = ["import", "-window", "root"]
+    crop_info = None
+    if region is not None:
+        rx = max(0, int(region["x"]))
+        ry = max(0, int(region["y"]))
+        rw = max(1, min(width - rx, int(region["width"])))
+        rh = max(1, min(height - ry, int(region["height"])))
+        cmd += ["-crop", f"{rw}x{rh}+{rx}+{ry}", "+repage"]
+        crop_info = {"x": rx, "y": ry, "width": rw, "height": rh}
+    cmd.append("png:-")
+
+    proc = _run(cmd, timeout=15.0)
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"Screenshot failed: {err or f'exit {proc.returncode}'}")
+    img_bytes = proc.stdout
+
+    if annotate_cursor and cursor is not None and shutil.which("convert"):
+        cx = cursor["x"] - (crop_info["x"] if crop_info else 0)
+        cy = cursor["y"] - (crop_info["y"] if crop_info else 0)
+        if cx >= 0 and cy >= 0:
+            draw = (
+                f"stroke red stroke-width 2 fill none "
+                f"circle {cx},{cy} {cx + 8},{cy} "
+                f"line {cx - 12},{cy} {cx + 12},{cy} "
+                f"line {cx},{cy - 12} {cx},{cy + 12}"
+            )
+            conv = _run(["convert", "png:-", "-draw", draw, "png:-"], timeout=15.0, input_bytes=img_bytes)
+            if conv.returncode == 0 and conv.stdout:
+                img_bytes = conv.stdout
+
+    if fmt_clean == "jpeg" and shutil.which("convert"):
+        conv = _run(["convert", "png:-", "-quality", str(quality_clamped), "jpeg:-"], timeout=15.0, input_bytes=img_bytes)
+        if conv.returncode != 0 or not conv.stdout:
+            raise RuntimeError(f"JPEG conversion failed: {conv.stderr.decode('utf-8', 'replace').strip()}")
+        img_bytes = conv.stdout
+    elif fmt_clean == "webp":
+        if shutil.which("cwebp"):
+            conv = _run(["cwebp", "-q", str(quality_clamped), "-quiet", "-o", "-", "--", "-"], timeout=15.0, input_bytes=img_bytes)
+        elif shutil.which("convert"):
+            conv = _run(["convert", "png:-", "-quality", str(quality_clamped), "webp:-"], timeout=15.0, input_bytes=img_bytes)
+        else:
+            raise RuntimeError("Neither cwebp nor convert is available for webp encoding")
+        if conv.returncode != 0 or not conv.stdout:
+            raise RuntimeError(f"WebP conversion failed: {conv.stderr.decode('utf-8', 'replace').strip()}")
+        img_bytes = conv.stdout
+
+    image_block = {
+        "type": "image",
+        "data": base64.b64encode(img_bytes).decode("ascii"),
+        "mimeType": MIME_MAP[fmt_clean],
+    }
+    meta = {
+        "display": _display(),
+        "desktop_width": width,
+        "desktop_height": height,
+        "format": fmt_clean,
+        "bytes": len(img_bytes),
+        "cursor": cursor,
+        "active_window": _active_window(),
+    }
+    if crop_info is not None:
+        meta["region"] = crop_info
+    return image_block, meta
+
+
+def _sleep_ms(wait_ms: int) -> None:
+    clamped = max(0, min(30000, int(wait_ms)))
+    if clamped > 0:
+        time.sleep(clamped / 1000.0)
+
+
+def _with_optional_screenshot(payload: dict[str, Any], return_screenshot: bool) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    if return_screenshot:
+        image_block, meta = _capture_screenshot()
+        payload["screenshot"] = meta
+        content.append(image_block)
+    content.append({"type": "text", "text": json.dumps(payload, ensure_ascii=False)})
+    return content
+
+
+def _xdotool_checked(args: list[str], timeout: float = 15.0) -> None:
+    proc = _run(["xdotool", *args], timeout=timeout)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"xdotool {' '.join(args)} failed (rc={proc.returncode}): {err}")
+
+
+def _type_text(text: str, delay_ms: int) -> str:
+    if not text:
+        return "noop"
+    if shutil.which("xclip") and (not text.isascii() or "\n" in text):
+        clip = subprocess.Popen(
+            ["xclip", "-selection", "clipboard", "-in"],
+            env=_xenv(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        assert clip.stdin is not None
+        clip.stdin.write(text.encode("utf-8"))
+        clip.stdin.close()
+        clip.wait(timeout=3.0)
+        _xdotool_checked(["key", "--clearmodifiers", "ctrl+v"])
+        return "xclip-paste"
+    lines = text.split("\n")
+    for idx, segment in enumerate(lines):
+        if segment:
+            _xdotool_checked(["type", "--clearmodifiers", "--delay", str(max(0, min(200, delay_ms))), "--", segment])
+        if idx < len(lines) - 1:
+            _xdotool_checked(["key", "--clearmodifiers", "Return"])
+    return "xdotool-type"
+
+
+def _handle_tool(name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
+    if name == "desktop_screenshot":
+        _ensure_wm()
+        image_block, meta = _capture_screenshot(
+            region=args.get("region"),
+            fmt=str(args.get("format", "png")),
+            quality=int(args.get("quality", 85)),
+            annotate_cursor=bool(args.get("annotate_cursor", False)),
+        )
+        return [image_block, {"type": "text", "text": json.dumps(meta, ensure_ascii=False)}]
+
+    if name == "desktop_click":
+        _ensure_wm()
+        x, y = int(args["x"]), int(args["y"])
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}; expected left, middle, or right")
+        clicks = max(1, min(3, int(args.get("clicks", 1))))
+        modifiers = [MODIFIER_KEY_MAP[str(m).lower()] for m in (args.get("modifiers") or []) if str(m).lower() in MODIFIER_KEY_MAP]
+        cmd = ["mousemove", str(x), str(y)]
+        for mod in modifiers:
+            cmd += ["keydown", mod]
+        cmd += ["click", "--repeat", str(clicks), "--delay", "80", BUTTON_MAP[button_name]]
+        for mod in reversed(modifiers):
+            cmd += ["keyup", mod]
+        _xdotool_checked(cmd)
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "click", "x": x, "y": y, "button": button_name, "clicks": clicks},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_move":
+        _ensure_wm()
+        x, y = int(args["x"]), int(args["y"])
+        _xdotool_checked(["mousemove", str(x), str(y)])
+        _sleep_ms(int(args.get("wait_ms", 100)))
+        return _with_optional_screenshot(
+            {"action": "move", "x": x, "y": y},
+            bool(args.get("return_screenshot", False)),
+        )
+
+    if name == "desktop_drag":
+        _ensure_wm()
+        x1, y1, x2, y2 = int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"])
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}")
+        btn = BUTTON_MAP[button_name]
+        _xdotool_checked(["mousemove", str(x1), str(y1), "mousedown", btn, "mousemove", str(x2), str(y2), "mouseup", btn])
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "drag", "from": [x1, y1], "to": [x2, y2], "button": button_name},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_scroll":
+        _ensure_wm()
+        x, y = int(args["x"]), int(args["y"])
+        direction = str(args.get("direction", "down")).lower()
+        if direction not in SCROLL_MAP:
+            raise ValueError(f"Unknown direction {direction!r}; expected up, down, left, or right")
+        clicks = max(1, min(50, int(args.get("clicks", 3))))
+        _xdotool_checked(["mousemove", str(x), str(y), "click", "--repeat", str(clicks), "--delay", "40", SCROLL_MAP[direction]])
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "scroll", "x": x, "y": y, "direction": direction, "clicks": clicks},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_type":
+        _ensure_wm()
+        text = str(args["text"])
+        method = _type_text(text, int(args.get("delay_ms", 12)))
+        if bool(args.get("press_enter", False)):
+            _xdotool_checked(["key", "--clearmodifiers", "Return"])
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "type", "length": len(text), "method": method, "press_enter": bool(args.get("press_enter", False))},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_key":
+        _ensure_wm()
+        normalized = _normalize_key(str(args["keys"]))
+        _xdotool_checked(["key", "--clearmodifiers", normalized])
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "key", "keys": normalized},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_windows":
+        windows = _list_windows()
+        width, height = _display_geometry()
+        payload = {
+            "display": _display(),
+            "desktop_width": width,
+            "desktop_height": height,
+            "active_window": _active_window(),
+            "windows": windows,
+        }
+        return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+
+    if name == "desktop_focus":
+        windows = _list_windows()
+        target_id = args.get("window_id")
+        title_query = args.get("title")
+        matched = None
+        if target_id:
+            low_id = str(target_id).lower()
+            matched = next((w for w in windows if w["id"].lower() == low_id), None)
+            wid = matched["id"] if matched else str(target_id)
+        elif title_query:
+            q = str(title_query).lower()
+            matched = next((w for w in windows if q in w["title"].lower()), None)
+            if matched is None:
+                raise RuntimeError(f"No window title matching {title_query!r}; open windows: {[w['title'] for w in windows]}")
+            wid = matched["id"]
+        else:
+            raise ValueError("Provide either window_id or title")
+        proc = _run(["wmctrl", "-i", "-a", wid], timeout=5.0)
+        if proc.returncode != 0:
+            raise RuntimeError(f"wmctrl focus failed for {wid}: {proc.stderr.decode('utf-8', 'replace').strip()}")
+        if bool(args.get("maximize", False)):
+            _run(["wmctrl", "-i", "-r", wid, "-b", "add,maximized_vert,maximized_horz"], timeout=5.0)
+        _sleep_ms(int(args.get("wait_ms", 200)))
+        return _with_optional_screenshot(
+            {"action": "focus", "window": matched or {"id": wid}},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    if name == "desktop_wait":
+        ms = max(0, min(30000, int(args.get("ms", 1000))))
+        _sleep_ms(ms)
+        return _with_optional_screenshot(
+            {"action": "wait", "ms": ms},
+            bool(args.get("return_screenshot", True)),
+        )
+
+    raise KeyError(f"Unknown tool: {name}")
+
+
+TOOLS = [
+    {
+        "name": "desktop_screenshot",
+        "description": "Capture the X11 desktop screen (or a cropped region) and return the image plus screen dimensions, cursor coordinates, and active window title.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "region": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "integer"},
+                        "y": {"type": "integer"},
+                        "width": {"type": "integer"},
+                        "height": {"type": "integer"},
+                    },
+                    "required": ["x", "y", "width", "height"],
+                    "additionalProperties": False,
+                },
+                "format": {"type": "string", "enum": ["png", "jpeg", "webp"], "default": "png"},
+                "quality": {"type": "integer", "minimum": 10, "maximum": 100, "default": 85},
+                "annotate_cursor": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_click",
+        "description": "Move the pointer to absolute desktop coordinates (x, y) and click. By default returns an updated screenshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                "modifiers": {"type": "array", "items": {"type": "string"}},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_move",
+        "description": "Move the pointer to desktop coordinates (x, y) without clicking (useful for hover menus or tooltips).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 100},
+                "return_screenshot": {"type": "boolean", "default": False},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_drag",
+        "description": "Drag from (x1, y1) to (x2, y2) while holding a mouse button.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x1": {"type": "integer"},
+                "y1": {"type": "integer"},
+                "x2": {"type": "integer"},
+                "y2": {"type": "integer"},
+                "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "required": ["x1", "y1", "x2", "y2"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_scroll",
+        "description": "Scroll at desktop coordinates (x, y) in the given direction.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 50, "default": 3},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_type",
+        "description": "Type literal text into the currently focused GUI element. Optionally press Enter afterwards.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "delay_ms": {"type": "integer", "minimum": 0, "maximum": 200, "default": 12},
+                "press_enter": {"type": "boolean", "default": False},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_key",
+        "description": "Press a key or shortcut chord (e.g. 'Return', 'Escape', 'ctrl+s', 'ctrl+a', 'alt+F4', 'Tab', 'Page_Down').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keys": {"type": "string"},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "required": ["keys"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_windows",
+        "description": "List open desktop windows with their IDs, PIDs, positions, sizes, and titles.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_focus",
+        "description": "Activate and bring a desktop window to the front by window_id or case-insensitive title substring.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "window_id": {"type": "string"},
+                "title": {"type": "string"},
+                "maximize": {"type": "boolean", "default": False},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_wait",
+        "description": "Pause for the given number of milliseconds (for UI animations or page loads) and optionally capture a screenshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 1000},
+                "return_screenshot": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _send(obj: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> int:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}})
+            continue
+        if not isinstance(req, dict):
+            continue
+        method = req.get("method")
+        req_id = req.get("id")
+        if method == "initialize":
+            params = req.get("params") or {}
+            proto = params.get("protocolVersion") or "2024-11-05"
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": proto,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": SERVER_INFO,
+                },
+            })
+        elif method in ("notifications/initialized", "notifications/cancelled"):
+            continue
+        elif method == "ping":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "tools/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
+        elif method == "resources/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}})
+        elif method == "resources/templates/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}})
+        elif method == "prompts/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}})
+        elif method == "tools/call":
+            params = req.get("params") or {}
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") or {}
+            try:
+                content = _handle_tool(tool_name, tool_args)
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": content, "isError": False}})
+            except KeyError as exc:
+                _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}})
+            except Exception as exc:
+                _send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True},
+                })
+        elif req_id is not None:
+            _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

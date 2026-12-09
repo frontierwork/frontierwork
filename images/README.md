@@ -75,6 +75,7 @@ this repository, such as a model provider that does not accept it yet.
 | `--ak version=latest` | The version the agent's `latest` address names; `run` passes its number to Harbor. When the address or the download is out of reach, the newest version already in the cache. |
 | `--mounts` | The mounts given, and the agent's files after them |
 | An agent `images/agents.toml` does not name, an environment other than local Docker, or a version that is not cached and cannot be downloaded | Nothing: Harbor installs the agent, at the version above when one is known. A mount reaches a container on this machine only. |
+| A task with `interface = "desktop"` (local Docker, agent in `images/agents.toml`) | Also mounts `images/desktop/fw-desktop-mcp` read-only at `/usr/local/bin/fw-desktop-mcp`, passes `--mcp-config images/desktop/mcp.json`, and sets `--ae DISPLAY=:1` unless `--mcp-config` is passed explicitly or `FW_NO_DESKTOP_MCP=1` is set. `computer-1`, `oracle`, and `shell`-only runs are unchanged. |
 
 | Key in `images/agents.toml` | Holds |
 |---|---|
