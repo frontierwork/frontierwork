@@ -258,8 +258,12 @@ def process_confirm_event(
         else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
     )
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
-    task_ids, _, _ = pr_overview.classify_pr(files, existing_tasks=existing)
-    task_id = task_ids[0] if task_ids else ""
+    task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+    if pr_kind == "new task":
+        new_task_ids, _, _ = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        task_id = new_task_ids[0] if len(new_task_ids) == 1 else (task_ids[0] if task_ids else "")
+    else:
+        task_id = task_ids[0] if task_ids else ""
 
     _react(repo, comment_id, "+1", token, api_fn=api_fn)
     confirm_md = render_confirm_comment(

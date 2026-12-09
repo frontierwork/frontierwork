@@ -23,6 +23,7 @@ OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
 TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+SIBLING_READMIT_FILES = frozenset({"environment/Dockerfile", "admission.json"})
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/[^/\s]+/[^/\s]+/issues/|#)(\d+)\b")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 PROPOSAL_DECL_RE = re.compile(
@@ -109,6 +110,46 @@ def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) ->
     if non_task:
         labels.append("tooling/ci")
     return sorted_tasks, "task fix", labels
+
+
+def split_new_and_sibling_tasks(
+    files: list[dict],
+    task_ids: list[str],
+    existing_tasks: set[str] | None,
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    added_toml: set[str] = set()
+    per_task_entries: dict[str, list[tuple[str, str]]] = {}
+    for item in files:
+        filename = str(item.get("filename") or "")
+        status = str(item.get("status") or "")
+        match = TASK_PATH_RE.match(filename)
+        if not match:
+            continue
+        tid = match.group(1)
+        rel = filename[len(f"tasks/{tid}/"):]
+        per_task_entries.setdefault(tid, []).append((rel, status))
+        if rel == "task.toml" and status == "added":
+            added_toml.add(tid)
+
+    if existing_tasks is None:
+        new_ids = [tid for tid in task_ids if tid in added_toml] if added_toml else list(task_ids)
+    else:
+        new_ids = [tid for tid in task_ids if tid not in existing_tasks or tid in added_toml]
+        if not new_ids:
+            new_ids = list(task_ids)
+
+    new_set = set(new_ids)
+    sibling_ids = [tid for tid in task_ids if tid not in new_set]
+    disallowed: dict[str, list[str]] = {}
+    for tid in sibling_ids:
+        bad = sorted({
+            rel
+            for rel, status in per_task_entries.get(tid, [])
+            if rel not in SIBLING_READMIT_FILES or status == "removed"
+        })
+        if bad:
+            disallowed[tid] = bad
+    return new_ids, sibling_ids, disallowed
 
 
 def extract_proposal_issue_numbers(pr_body: str, *, repo: str = "") -> list[int]:
@@ -344,8 +385,11 @@ def render_overview_markdown(
         return "\n".join(lines) + "\n"
 
     for row in task_rows:
+        heading = f"#### Task: `tasks/{row['task_id']}`"
+        if row.get("is_sibling"):
+            heading += " *(sibling base-image re-admission)*"
         lines.extend([
-            f"#### Task: `tasks/{row['task_id']}`",
+            heading,
             "",
             "| Field | Value |",
             "|---|---|",
@@ -365,9 +409,19 @@ def render_overview_markdown(
     return "\n".join(lines).strip() + "\n"
 
 
-def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token: str, hf_token: str) -> dict:
+def _inspect_task(
+    repo: str,
+    task_id: str,
+    head_sha: str,
+    pr_body: str,
+    gh_token: str,
+    hf_token: str,
+    *,
+    is_sibling: bool = False,
+) -> dict:
     row = {
         "task_id": task_id,
+        "is_sibling": is_sibling,
         "field": "—",
         "origin": "—",
         "interface": "—",
@@ -425,7 +479,10 @@ def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token
             dobj = json.loads(data_text)
             parts = dobj.get("parts") or {}
             total_mb = sum(p.get("bytes", 0) for p in parts.values()) / (1024 * 1024)
-            remote_msg = check_hf_manifest(task_id, dobj, pr_body, hf_token)
+            if is_sibling:
+                _, remote_msg, _ = verify_hf_manifest(task_id, dobj, DEFAULT_HF_REPO, "main", hf_token)
+            else:
+                remote_msg = check_hf_manifest(task_id, dobj, pr_body, hf_token)
             row["data_status"] = f"{len(parts)} parts ({total_mb:.1f} MiB unpacked) · {remote_msg}"
         except Exception:
             row["data_status"] = "⚠️ `data.json` parse error"
@@ -475,7 +532,17 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
                 action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})
             ):
                 _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
-    task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
+    if pr_kind == "new task":
+        new_task_ids, sibling_task_ids, _ = split_new_and_sibling_tasks(files, task_ids, existing)
+        ordered_ids = new_task_ids + sibling_task_ids
+        sibling_set = set(sibling_task_ids)
+    else:
+        ordered_ids = task_ids
+        sibling_set = set()
+    task_rows = [
+        _inspect_task(repo, tid, head_sha, pr_body, token, hf_token, is_sibling=(tid in sibling_set))
+        for tid in ordered_ids[:5]
+    ]
     body = render_overview_markdown(
         pr_kind=pr_kind,
         head_sha=head_sha,
