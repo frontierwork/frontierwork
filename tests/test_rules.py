@@ -163,9 +163,9 @@ END = "WORKDIR /root\n"
 
 IMAGE = {
     "image-from-digest": lambda d: sub(d / DOCKERFILE, r"@sha256:[0-9a-f]{64}", ""),
-    "image-apt-snapshot": lambda d: sub(d / DOCKERFILE, r"(?m)^ENV APT_SNAPSHOT=.*\n", ""),
+    "image-apt-snapshot": lambda d: sub(d / DOCKERFILE, r"(?m)^ARG APT_SNAPSHOT=.*\n", ""),
     "image-apt-mirror": lambda d: edit(d / DOCKERFILE, "ARG APT_MIRROR=\n", "ARG APT_MIRROR=mirrors.example.org\n"),
-    "image-apt-pinned": lambda d: edit(d / DOCKERFILE, END, "RUN apt-get install -y vim\n\n" + END),
+    "image-apt-pinned": lambda d: append(d / PACKAGE / "install.sh", "\napt-get install -y vim\n"),
     "image-pip-pinned": lambda d: edit(d / DOCKERFILE, END, "RUN pip install requests\n\n" + END),
     "image-no-fetch": lambda d: edit(d / DOCKERFILE, END, "RUN curl -O https://example.org/x\n\n" + END),
     "image-workdir": lambda d: append(d / DOCKERFILE, "RUN true\n"),
@@ -494,6 +494,42 @@ class RecordRules(Scratch):
         reference["constraints"][0]["passed"] = False
         self.save(runs=runs)
         self.assertEqual(self.found(), {"record-admitted"})
+
+    def test_legacy_image_pair_passes_until_task_changes(self):
+        legacy = sorted(image.LEGACY_IMAGES)[0]
+        dockerfile = self.task / "environment/Dockerfile"
+        current_from = image.dockerfile_image(self.task)
+        edit(dockerfile, current_from, legacy)
+        record.write(self.task, record.build(self.task, "docker", legacy, "linux/arm64", self.result))
+        self.assertTrue(record.is_legacy_admitted(self.task))
+        self.assertEqual(sync.stale(self.task), [])
+        self.assertEqual(validate.validate(self.task).errors, [])
+        self.assertEqual(self.found(image.for_task(self.task)), set())
+        self.assertEqual(sync.sync(self.task), [])
+
+        append(self.task / "README.md", "\nnote\n")
+        self.assertTrue(record.is_legacy_admitted(self.task))
+        self.assertEqual(self.found(image.for_task(self.task)), set())
+
+        edit(self.task / "instruction.md", "\n", "\nextra\n")
+        self.assertFalse(record.is_legacy_admitted(self.task))
+        self.assertIn("environment/Dockerfile", sync.stale(self.task))
+        self.assertEqual(self.found(image.for_task(self.task)), {"record-current"})
+
+        self.task = self.copy_task("legacy-upgrade")
+        edit(self.task / "environment/Dockerfile", image.dockerfile_image(self.task), legacy)
+        record.write(self.task, record.build(self.task, "docker", legacy, "linux/arm64", self.result))
+        self.assertEqual(sync.sync(self.task, upgrade_legacy=True), ["environment/Dockerfile"])
+        self.assertEqual(image.dockerfile_image(self.task), image.for_task(self.task))
+        self.assertEqual(self.found(image.for_task(self.task)), {"record-current"})
+
+        self.task = self.copy_task("legacy-unknown")
+        unknown = "localhost/frontierwork/linux:24.04-000000000000"
+        edit(self.task / "environment/Dockerfile", image.dockerfile_image(self.task), unknown)
+        record.write(self.task, record.build(self.task, "docker", unknown, "linux/arm64", self.result))
+        self.assertFalse(record.is_legacy_admitted(self.task))
+        self.assertIn("environment/Dockerfile", sync.stale(self.task))
+        self.assertEqual(self.found(image.for_task(self.task)), {"record-current"})
 
 
 class DataRules(Scratch):
