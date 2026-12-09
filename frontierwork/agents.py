@@ -188,7 +188,7 @@ def fetch(source: Source, version: str, platform: str, root: Path = spec.REPO_RO
 
 
 def image_platform() -> str:
-    return image.platform_of(image.name()) or image.host_platform()
+    return image.platform_of(image.base_name()) or image.platform_of(image.name()) or image.host_platform()
 
 
 def _environment(arguments: list) -> str:
