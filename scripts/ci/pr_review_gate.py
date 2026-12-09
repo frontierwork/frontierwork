@@ -21,6 +21,7 @@ from common import (
     read_llm_config,
     upsert_sticky_comment,
 )
+import pr_overview
 import reviewer_assign
 
 RUBRIC_MARKER = "<!-- frontierwork-pr-rubric-review -->"
@@ -60,22 +61,47 @@ def _write_output(values: dict[str, str]) -> None:
         print(json.dumps(values, sort_keys=True))
 
 
-def _detect_single_task(repo: str, pr_number: int, token: str) -> tuple[str, str]:
-    code, items = gh_api(f"repos/{repo}/pulls/{pr_number}/files?per_page=100", token)
-    if code != 200 or not isinstance(items, list):
-        return "", f"Could not list PR files (HTTP {code})"
-    tasks: set[str] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        match = TASK_PATH_RE.match(str(item.get("filename") or ""))
-        if match:
-            tasks.add(f"tasks/{match.group(1)}")
-    if not tasks:
+def _detect_single_task(
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_fn=gh_api,
+    existing_tasks_fn=pr_overview.existing_tasks_on_base,
+) -> tuple[str, str]:
+    files: list[dict] = []
+    page = 1
+    while page <= 10:
+        code, items = api_fn(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
+        if code != 200 or not isinstance(items, list):
+            return "", f"Could not list PR files (HTTP {code})"
+        if not items:
+            break
+        files.extend(item for item in items if isinstance(item, dict))
+        if len(items) < 100:
+            break
+        page += 1
+
+    existing = existing_tasks_fn() if existing_tasks_fn is not None else None
+    task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+    if not task_ids:
         return "", "No files under `tasks/<task-id>/` modified in this PR."
-    if len(tasks) > 1:
-        return "", f"PR modifies multiple tasks ({', '.join(sorted(tasks))}); split into one task per PR."
-    return next(iter(tasks)), ""
+    if pr_kind == "new task":
+        new_ids, _, disallowed = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        if len(new_ids) != 1:
+            joined = ", ".join(f"tasks/{t}" for t in new_ids)
+            return "", f"PR adds multiple new tasks ({joined}); split into one task per PR."
+        if disallowed:
+            bad_desc = "; ".join(
+                f"tasks/{tid} ({', '.join(paths[:4])})"
+                for tid, paths in sorted(disallowed.items())
+            )
+            return "", f"PR modifies non-readmission files on existing sibling tasks ({bad_desc}); split into one task per PR."
+        return f"tasks/{new_ids[0]}", ""
+    if len(task_ids) > 1:
+        joined = ", ".join(f"tasks/{t}" for t in task_ids)
+        return "", f"PR modifies multiple tasks ({joined}); split into one task per PR."
+    return f"tasks/{task_ids[0]}", ""
 
 
 def main() -> int:
