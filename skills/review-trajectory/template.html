@@ -201,8 +201,10 @@ tbody tr:hover{background:color-mix(in srgb,var(--well) 55%,transparent)}
 .matrix-pill.crashed{background:var(--infra-soft);color:var(--infra-ink);border:1px solid var(--infra-border)}
 
 .inspect-layout{display:grid;grid-template-columns:232px minmax(0,1fr) 304px;gap:14px;align-items:start}
-.inspect-layout.rail-collapsed{grid-template-columns:minmax(0,1fr) 304px}
-.inspect-layout.rail-collapsed .left-rail{display:none}
+.inspect-layout.rail-collapsed,.inspect-layout.replay-wide{grid-template-columns:minmax(0,1fr) 304px}
+.inspect-layout.rail-collapsed .left-rail,.inspect-layout.replay-wide .left-rail{display:none}
+.inspect-layout.replay-theater{grid-template-columns:minmax(0,1fr)}
+.inspect-layout.replay-theater .left-rail,.inspect-layout.replay-theater .right-dock-col{display:none}
 .sticky-col{position:sticky;top:66px;max-height:calc(100vh - 82px);overflow-y:auto;padding-right:2px}
 .sticky-col::-webkit-scrollbar{width:6px}
 .sticky-col::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:999px}
@@ -349,10 +351,141 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--ink);color:var(--surface);padding:8px 16px;border-radius:999px;font-size:13px;font-weight:500;z-index:90;pointer-events:none;transition:opacity .18s,transform .18s;box-shadow:var(--shadow-md)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
+.replay-shell{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-sm);overflow:hidden;display:flex;flex-direction:column}
+.replay-top{padding:11px 14px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--well) 55%,var(--surface));display:flex;flex-direction:column;gap:9px}
+.replay-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rp-btn-group{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.rp-play-btn{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:650;min-width:86px;justify-content:center}
+.rp-play-btn.playing{background:#dc2626;border-color:#dc2626}
+html.dark .rp-play-btn{color:#0b1120}
+html.dark .rp-play-btn.playing{color:#fff}
+.replay-filmstrip{display:flex;gap:2px;align-items:stretch;height:18px;padding:2px 0;width:100%}
+.rf-seg{flex:1;min-width:4px;border-radius:3px;cursor:pointer;position:relative;opacity:.62;transition:transform .08s,opacity .08s,box-shadow .08s;border:none;padding:0}
+.rf-seg:hover{opacity:.95;transform:scaleY(1.18)}
+.rf-seg.past{opacity:.82}
+.rf-seg.active{opacity:1;transform:scaleY(1.26);box-shadow:0 0 0 2px var(--surface),0 0 0 3.6px var(--ink);z-index:2}
+.rf-seg .rf-pip{position:absolute;top:-3px;left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:999px;background:#dc2626;border:1px solid var(--surface)}
+.replay-range{width:100%;height:5px;margin:0;accent-color:var(--primary);cursor:pointer}
+.replay-hud{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.replay-hud b{color:var(--ink)}
+
+.replay-grid{display:grid;grid-template-columns:196px 250px minmax(0,1fr);height:610px;min-height:460px}
+.inspect-layout.replay-theater .replay-grid{grid-template-columns:244px 320px minmax(0,1fr);height:660px}
+.rp-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--border)}
+.rp-pane:last-child{border-right:none}
+.rp-pane-hdr{padding:8px 11px;border-bottom:1px solid var(--border);background:var(--well);font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0}
+.rp-pane-body{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px;min-height:0;position:relative}
+.rp-pane-body::-webkit-scrollbar{width:6px;height:6px}
+.rp-pane-body::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:999px}
+
+.ft-section{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);padding:6px 4px 3px;display:flex;justify-content:space-between}
+.ft-section.out{color:var(--bad-ink)}
+.ft-dir{font-family:var(--mono);font-size:11px;color:var(--muted);padding:3px 4px 1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.ft-file{width:100%;border:1px solid transparent;background:transparent;border-radius:6px;padding:4px 6px 4px 14px;display:flex;align-items:center;justify-content:space-between;gap:5px;text-align:left;font-family:var(--mono);font-size:11.2px;color:var(--ink-2);margin-bottom:1px}
+.ft-file:hover{background:var(--well);color:var(--ink)}
+.ft-file.now{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 55%,transparent);color:var(--ink);font-weight:650;box-shadow:inset 3px 0 0 var(--primary)}
+.ft-file.out{color:var(--bad-ink)}
+.ft-file.out.now{background:var(--bad-soft);border-color:var(--bad-border);box-shadow:inset 3px 0 0 var(--bad)}
+.ft-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.ft-tag{font-size:9.5px;font-weight:700;padding:0 4px;border-radius:4px;flex-shrink:0;line-height:1.45}
+.ft-tag.create{background:rgba(13,148,136,.16);color:#0f766e}
+.ft-tag.write{background:var(--primary-soft);color:var(--primary-ink)}
+.ft-tag.delete,.ft-tag.outside{background:var(--bad-soft);color:var(--bad-ink)}
+.ft-tag.read{background:var(--well);color:var(--muted)}
+.ft-tag.prot{background:var(--warn-soft);color:var(--warn-ink)}
+html.dark .ft-tag.create{color:#5eead4}
+
+.rf-card{border:1px solid var(--border);border-left:3px solid var(--border-strong);border-radius:8px;padding:7px 9px;margin-bottom:6px;cursor:pointer;background:var(--surface);transition:border-color .12s,background .12s,opacity .12s,box-shadow .12s}
+.rf-card:hover{border-color:var(--border-strong);background:color-mix(in srgb,var(--well) 45%,var(--surface))}
+.rf-card.past{opacity:.82}
+.rf-card.future{opacity:.52}
+.rf-card.active{opacity:1;background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 60%,transparent);border-left-width:4px;box-shadow:var(--shadow-sm)}
+.rf-card.k-edit{border-left-color:#2563eb}
+.rf-card.k-verify{border-left-color:#059669}
+.rf-card.k-error{border-left-color:#ea580c}
+.rf-card.k-deliver{border-left-color:#0d9488}
+.rf-card.k-think{border-left-color:#6366f1}
+.rf-card.k-vstage{border-left-color:#0284c7}
+.rf-card.k-verifier{border-left-color:#7c3aed}
+.rf-card.k-hack{border-left-color:#dc2626}
+.rf-head{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:11.2px;margin-bottom:2px}
+.rf-title{font-size:12px;font-weight:650;color:var(--ink);line-height:1.35;word-break:break-word}
+.rf-digest{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.rf-pill{font-size:10.5px;padding:1px 6px;border-radius:999px;background:var(--well);color:var(--ink-2);border:1px solid var(--border);font-family:var(--mono)}
+.rf-pill.ok{background:var(--ok-soft);color:var(--ok-ink);border-color:var(--ok-border)}
+.rf-pill.bad{background:var(--bad-soft);color:var(--bad-ink);border-color:var(--bad-border)}
+.rf-pill.warn{background:var(--warn-soft);color:var(--warn-ink);border-color:var(--warn-border)}
+.rf-pill.teal{background:rgba(13,148,136,.12);color:#0f766e;border-color:rgba(13,148,136,.32)}
+html.dark .rf-pill.teal{color:#5eead4}
+.rf-msg{margin-top:6px;font-size:12px;line-height:1.5;color:var(--ink);white-space:pre-wrap;word-break:break-word;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:7px 9px;max-height:190px;overflow-y:auto}
+
+.stage-chrome{background:#151a23;color:#e5e7eb;padding:7px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid #262e3d;flex-shrink:0}
+.stage-dots{display:inline-flex;gap:5px;align-items:center}
+.stage-dots i{width:9px;height:9px;border-radius:999px;display:inline-block}
+.stage-cwd{font-family:var(--mono);font-size:11.2px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.stage-tabs{display:inline-flex;gap:3px;background:#0d1117;padding:2px;border-radius:7px;border:1px solid #262e3d;flex-wrap:wrap}
+.stage-tabs button{border:none;background:transparent;color:#94a3b8;font-size:11.5px;padding:3px 8px;border-radius:5px;font-weight:500}
+.stage-tabs button:hover{color:#f3f4f6;background:#1f2937}
+.stage-tabs button.active{background:#2563eb;color:#fff;font-weight:650}
+.stage-body{flex:1;overflow:auto;min-height:0;background:var(--surface)}
+.stage-body.dark-stage{background:#0d1117;color:#d7dee9}
+
+.term-wrap{padding:12px 14px;font-family:var(--mono);font-size:11.8px;line-height:1.55;min-height:100%}
+.term-block{margin-bottom:14px;border-bottom:1px dashed #232a36;padding-bottom:12px}
+.term-block:last-child{border-bottom:none;margin-bottom:0}
+.term-cmd{background:#141b26;border:1px solid #253042;border-radius:7px;padding:7px 10px;margin-bottom:7px;white-space:pre-wrap;word-break:break-word;color:#e2e8f0}
+.term-prompt{color:#34d399;font-weight:700}
+.term-path{color:#60a5fa;font-weight:600}
+.term-out{white-space:pre-wrap;word-break:break-word;margin:0}
+.term-out .tl-pass{color:#34d399;font-weight:600}
+.term-out .tl-fail{color:#fca5a5;background:rgba(239,68,68,.16);display:inline-block;width:100%;border-radius:3px;padding:0 3px}
+.term-out .tl-warn{color:#fcd34d}
+.term-out .tl-hdr{color:#7dd3fc}
+.term-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;font-size:11px;color:#94a3b8}
+.exit-ok{color:#34d399;background:rgba(16,185,129,.14);border:1px solid rgba(52,211,153,.3);padding:1px 6px;border-radius:999px;font-family:var(--mono);font-size:10.5px}
+.exit-bad{color:#fca5a5;background:rgba(239,68,68,.18);border:1px solid rgba(248,113,113,.38);padding:1px 6px;border-radius:999px;font-family:var(--mono);font-size:10.5px}
+
+.sdiff-bar{padding:8px 11px;border-bottom:1px solid var(--border);background:var(--well);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;position:sticky;top:0;z-index:3}
+.sdiff-files{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
+.sdiff-ftab{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--ink-2)}
+.sdiff-ftab.active{background:var(--primary-soft);border-color:var(--primary);color:var(--primary-ink);font-weight:700}
+.sdiff-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px;line-height:1.48;table-layout:fixed;tab-size:2}
+.sdiff-table.single{table-layout:auto}
+.sdiff-table td{padding:1.5px 6px;border-bottom:none;vertical-align:top;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word}
+.sdiff-table.single td{white-space:pre}
+.sdiff-table td.ln{width:30px;min-width:30px;text-align:right;color:var(--muted);background:color-mix(in srgb,var(--well) 60%,var(--surface));user-select:none;padding-right:5px;border-right:1px solid var(--border);font-size:10px}
+.sdiff-table td.sd-mid{border-right:1px solid var(--border-strong)}
+.sdiff-table tr.sd-hunk td{background:var(--diff-hunk-bg);color:var(--diff-hunk-ink);padding:3px 8px;font-weight:600;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.sdiff-table td.sd-add{background:var(--diff-add-bg);color:var(--diff-add-ink)}
+.sdiff-table td.sd-del{background:var(--diff-del-bg);color:var(--diff-del-ink)}
+.sdiff-table td.sd-empty{background:color-mix(in srgb,var(--well) 55%,transparent)}
+
+.data-pane{padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.kpi-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:8px}
+.kpi-tile{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--well)}
+.kpi-tile .kv{font-family:var(--mono);font-size:15px;font-weight:750;color:var(--ink);word-break:break-word}
+.kpi-tile .kl{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.3}
+.vs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px}
+.vs-col{border:1px solid var(--border);border-radius:9px;overflow:hidden;display:flex;flex-direction:column;min-width:0;background:var(--surface)}
+.vs-col.bad{border-color:var(--bad-border)}
+.vs-col.ok{border-color:var(--ok-border)}
+.vs-hdr{padding:8px 11px;font-size:12px;font-weight:700;background:var(--well);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
+.vs-col.bad .vs-hdr{background:var(--bad-soft);color:var(--bad-ink)}
+.vs-col.ok .vs-hdr{background:var(--ok-soft);color:var(--ok-ink)}
+.vs-body{padding:10px 11px;display:flex;flex-direction:column;gap:8px;font-size:12px}
+.ctrl-banner{padding:9px 11px;border-radius:8px;background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 35%,transparent);font-size:12px;color:var(--primary-ink);line-height:1.45}
+
 @media(max-width:1220px){
-  .inspect-layout{grid-template-columns:minmax(0,1fr) 292px}
+  .inspect-layout,.inspect-layout.replay-wide{grid-template-columns:minmax(0,1fr) 292px}
   .left-rail{display:none}
   .exec-card{grid-template-columns:minmax(0,1fr)}
+  .replay-grid{grid-template-columns:185px 235px minmax(0,1fr)}
+}
+@media(max-width:1040px){
+  .replay-grid,.inspect-layout.replay-theater .replay-grid{grid-template-columns:minmax(0,1fr);height:auto}
+  .rp-pane{border-right:none;border-bottom:1px solid var(--border);max-height:360px}
+  .rp-pane:last-child{max-height:520px;border-bottom:none}
+  .vs-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:980px){
   .hero-gauges,.grid-2,.grid-3,.grid-12-8,.grid-8-12{grid-template-columns:minmax(0,1fr)}
@@ -469,11 +602,46 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       searchTrial: "搜索模型 / trial / 根因...",
       btnInspect: "精审 →",
       btnRevisit: "复看 →",
+      subReplay: "过程回放",
       subVisual: "视觉全景",
       subTimeline: "步骤明细",
       subVerifier: "Verifier & DAG",
       subFiles: "文件 & 热力图",
       subPrompt: "题面与元数据",
+      rpPlay: "▶ 播放",
+      rpPause: "⏸ 暂停",
+      rpSkipCtx: "⚡ 跳过系统提示",
+      rpKeyOnly: "🎯 仅关键帧",
+      rpAll: "📋 全部",
+      rpTheater: "⛶ 全宽剧场",
+      rpShowDock: "✍️ 显示结论栏",
+      rpJumpVerifier: "⏭ 跳到验收",
+      rpTreeFiles: "📂 实时工作区",
+      rpTreeConstraints: "🧩 实时约束清单",
+      rpFeedTitle: "💬 执行决策流",
+      rpStageTerm: "💻 终端",
+      rpStageDiff: "📝 代码 Diff",
+      rpStageData: "📊 指标 / 数据",
+      rpStageVs: "⚖️ 自测 vs 验收",
+      rpSplit: "左右分屏",
+      rpUnified: "统一视图",
+      rpNoFilesYet: "截至本帧尚未触达文件",
+      rpUpcoming: (n) => `后续还有 ${n} 个文件将在后续帧出现`,
+      rpNoDiff: "本帧无代码/文件写入 Diff，请切到「终端」查看命令输出。",
+      rpNoData: "本帧输出中未检测到结构化表格/JSON 或数值指标。",
+      rpOpenReplay: "🎬 在回放中看此步",
+      rpFrameLabel: (i, n) => `帧 ${i} / ${n}`,
+      rpControlHint: "该条为控制组 / 参考解回放（由 solve.sh 直接注入交付物，无多步大模型思考轨迹）。请播放右侧各 Verifier 实测阶段帧与最终验收日志。",
+      rpAgentSelf: "🤖 Agent 最后自测 & 最终自述",
+      rpNoSelfTest: "Agent 未执行显式验证命令（或为控制组直接提交）。",
+      rpVerifierReal: "⚖️ Verifier 真实执行与判定",
+      rpNewFileTag: "NEW FILE",
+      rpDelFileTag: "DELETED",
+      rpBefore: "修改前 (Before)",
+      rpAfter: "修改后 (After)",
+      rpStageDur: "阶段耗时",
+      rpBudgetUsed: "累计占预算",
+      rpPending: "待验收",
       flowTitle: "Agent 思维与阶段流转图",
       flowSub: "展示每阶段步数、改动与重试回路；点击任意节点查看该阶段步骤",
       swimTitle: "行为泳道时间轴（点击任意块直接预览该步）",
@@ -603,6 +771,8 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       jump: "跳转",
       kbdTitle: "键盘快捷键",
       kbdItems: [
+        ["Space", "过程回放：播放 / 暂停"],
+        ["← / →", "过程回放：上一帧 / 下一帧"],
         ["N / P", "下一条 / 上一条轨迹"],
         ["U", "跳到下一条未审轨迹"],
         ["J / K", "下一个 / 上一个步骤"],
@@ -667,11 +837,46 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       searchTrial: "Search model / trial / root cause...",
       btnInspect: "Inspect →",
       btnRevisit: "Revisit →",
+      subReplay: "Replay",
       subVisual: "Visual Map",
       subTimeline: "Steps",
       subVerifier: "Verifier & DAG",
       subFiles: "Files & Heatmap",
       subPrompt: "Prompt & Meta",
+      rpPlay: "▶ Play",
+      rpPause: "⏸ Pause",
+      rpSkipCtx: "⚡ Skip system",
+      rpKeyOnly: "🎯 Key frames",
+      rpAll: "📋 All",
+      rpTheater: "⛶ Theater",
+      rpShowDock: "✍️ Show dock",
+      rpJumpVerifier: "⏭ Verifier",
+      rpTreeFiles: "📂 Live Workspace",
+      rpTreeConstraints: "🧩 Live Checks",
+      rpFeedTitle: "💬 Decision Feed",
+      rpStageTerm: "💻 Terminal",
+      rpStageDiff: "📝 Code Diff",
+      rpStageData: "📊 Metrics / Data",
+      rpStageVs: "⚖️ Self vs Verifier",
+      rpSplit: "Split",
+      rpUnified: "Unified",
+      rpNoFilesYet: "No files touched up to this frame",
+      rpUpcoming: (n) => `${n} more file(s) appear in later frames`,
+      rpNoDiff: "No file patch diff in this frame. Switch to Terminal for command output.",
+      rpNoData: "No structured table, JSON, or numeric metrics detected in this frame.",
+      rpOpenReplay: "🎬 Open in Replay",
+      rpFrameLabel: (i, n) => `Frame ${i} / ${n}`,
+      rpControlHint: "This is a control / oracle replay (solve.sh injects the deliverable directly without multi-step LLM actions). Step through the Verifier execution stage frames below.",
+      rpAgentSelf: "🤖 Agent Last Check & Final Claim",
+      rpNoSelfTest: "No explicit agent self-check command recorded (or control replay).",
+      rpVerifierReal: "⚖️ Verifier Actual Run & Verdict",
+      rpNewFileTag: "NEW FILE",
+      rpDelFileTag: "DELETED",
+      rpBefore: "Before",
+      rpAfter: "After",
+      rpStageDur: "Stage wall time",
+      rpBudgetUsed: "Cumulative budget",
+      rpPending: "pending",
       flowTitle: "Agent Phase Flow & Retry Loops",
       flowSub: "Shows chapter step counts, edits & debug loops; click any node to inspect",
       swimTitle: "Behavioral Swimlane Timeline (click any block to preview)",
@@ -801,6 +1006,8 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       jump: "Jump",
       kbdTitle: "Keyboard Shortcuts",
       kbdItems: [
+        ["Space", "Replay: play / pause"],
+        ["← / →", "Replay: previous / next frame"],
         ["N / P", "Next / previous trial"],
         ["U", "Next unreviewed trial"],
         ["J / K", "Next / previous visible step"],
@@ -823,7 +1030,16 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     cmpA: DATA.trials[0] ? DATA.trials[0].id : "",
     cmpB: DATA.trials[1] ? DATA.trials[1].id : (DATA.trials[0] ? DATA.trials[0].id : ""),
     cmpDiffOnly: false,
-    subtab: "visual",
+    subtab: "replay",
+    replayIdx: 0,
+    replayFilter: "active",
+    replayPlaying: false,
+    replaySpeed: 1,
+    replayView: "auto",
+    replayDiffMode: "split",
+    replayDiffFile: 0,
+    replayTheater: false,
+    replayShowRail: false,
     swimAxis: "step",
     tokMetric: "tokens",
     previewStepId: null,
@@ -2222,6 +2438,906 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     </article>`;
   }
 
+  let replayTimer = null;
+
+  function stopReplay(){
+    if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+    state.replayPlaying = false;
+  }
+
+  function stripCwd(path, cwd){
+    let p = String(path || "").trim();
+    if (cwd) {
+      const pref = cwd.replace(/\/+$/, "") + "/";
+      if (p.startsWith(pref)) p = p.slice(pref.length);
+    }
+    return p.replace(/^\.\//, "");
+  }
+
+  function colorizeTerminalText(raw){
+    if (!raw) return "";
+    return String(raw).split("\n").map(ln => {
+      const e = esc(ln);
+      if (/^\s*\[(?:pass|PASS|ok|OK)\]|(?:\bPASSED\b|\b0 errors\b|\bOK\s*$)/.test(ln)) return `<span class="tl-pass">${e}</span>`;
+      if (/^\s*\[(?:FAIL|fail|ERR|ERROR)\]|(?:Traceback \(most recent|\b(?:Error|Exception|FAILED)\b|AssertionError|exit [1-9])/.test(ln)) return `<span class="tl-fail">${e}</span>`;
+      if (/^\s*\[(?:blkd|BLKD|SKIP|WARN)\]|(?:\b(?:WARNING|Warning|blocked by|skipped)\b)/.test(ln)) return `<span class="tl-warn">${e}</span>`;
+      if (/^(?:@@|\*\*\* |=== |--- |\+\+\+ )/.test(ln)) return `<span class="tl-hdr">${e}</span>`;
+      return e;
+    }).join("\n");
+  }
+
+  function parsePatchFiles(diffText, cwd){
+    if (!diffText) return [];
+    const lines = String(diffText).split("\n");
+    const files = [];
+    let cur = null;
+    let curHunk = null;
+    const ensureHunk = (hdr, oldStart, newStart) => {
+      if (!cur) return;
+      curHunk = {header: hdr || "@@", oldLn: oldStart, newLn: newStart, raw: []};
+      cur.hunks.push(curHunk);
+    };
+    const pushFile = (path, kind) => {
+      cur = {path: stripCwd(path, cwd), kind: kind || "update", added: 0, removed: 0, hunks: []};
+      curHunk = null;
+      files.push(cur);
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (ln === "*** Begin Patch" || ln === "*** End Patch" || ln.startsWith("diff --git ") || ln.startsWith("index ")) continue;
+      if (ln.startsWith("*** Add File:")) { pushFile(ln.slice(13), "add"); continue; }
+      if (ln.startsWith("*** Update File:")) { pushFile(ln.slice(16), "update"); continue; }
+      if (ln.startsWith("*** Delete File:")) { pushFile(ln.slice(16), "delete"); continue; }
+      if (ln.startsWith("*** Move to:") && cur) { cur.path += " → " + stripCwd(ln.slice(12), cwd); continue; }
+      if (ln.startsWith("--- ")) {
+        const nxt = lines[i + 1] || "";
+        if (nxt.startsWith("+++ ")) {
+          const op = ln.slice(4).trim().replace(/^a\//, "");
+          const np = nxt.slice(4).trim().replace(/^b\//, "");
+          const isAdd = op === "/dev/null";
+          const isDel = np === "/dev/null";
+          pushFile(isDel ? op : np, isAdd ? "add" : isDel ? "delete" : "update");
+          i++;
+          continue;
+        }
+      }
+      if (ln.startsWith("+++ ")) {
+        pushFile(ln.slice(4).trim().replace(/^b\//, ""), "add");
+        continue;
+      }
+      if (ln.startsWith("@@")) {
+        const m = ln.match(/@@\s*-(\d+)(?:,\d+)?\s*\+(\d+)(?:,\d+)?\s*@@/);
+        if (!cur) pushFile("patch", "update");
+        ensureHunk(ln, m ? Number(m[1]) : null, m ? Number(m[2]) : null);
+        continue;
+      }
+      if (ln.startsWith("... (") && ln.endsWith("more lines)")) {
+        if (!cur) continue;
+        if (!curHunk) ensureHunk("@@", 1, 1);
+        curHunk.raw.push({t: "note", s: ln});
+        continue;
+      }
+      if (!cur) continue;
+      if (!curHunk) ensureHunk(cur.kind === "add" ? "@@ new file @@" : "@@", 1, 1);
+      if (ln.startsWith("+")) { cur.added++; curHunk.raw.push({t: "add", s: ln.slice(1)}); }
+      else if (ln.startsWith("-")) { cur.removed++; curHunk.raw.push({t: "del", s: ln.slice(1)}); }
+      else if (ln.startsWith(" ")) { curHunk.raw.push({t: "ctx", s: ln.slice(1)}); }
+      else if (ln.startsWith("\\ No newline")) { curHunk.raw.push({t: "note", s: ln}); }
+      else { curHunk.raw.push({t: "ctx", s: ln}); }
+    }
+    for (const f of files) {
+      for (const h of f.hunks) {
+        const pairs = [];
+        let o = h.oldLn, n = h.newLn, k = 0;
+        const nextO = () => (o == null ? "·" : o++);
+        const nextN = () => (n == null ? "·" : n++);
+        while (k < h.raw.length) {
+          const it = h.raw[k];
+          if (it.t === "ctx") {
+            pairs.push({t: "ctx", oLn: nextO(), oTxt: it.s, nLn: nextN(), nTxt: it.s});
+            k++;
+          } else if (it.t === "note") {
+            pairs.push({t: "note", oLn: "", oTxt: it.s, nLn: "", nTxt: it.s});
+            k++;
+          } else {
+            const dels = [], adds = [];
+            while (k < h.raw.length && (h.raw[k].t === "del" || h.raw[k].t === "add")) {
+              if (h.raw[k].t === "del") dels.push(h.raw[k].s);
+              else adds.push(h.raw[k].s);
+              k++;
+            }
+            const len = Math.max(dels.length, adds.length);
+            for (let j = 0; j < len; j++) {
+              const hasD = j < dels.length, hasA = j < adds.length;
+              pairs.push({
+                t: hasD && hasA ? "chg" : hasD ? "del" : "add",
+                oLn: hasD ? nextO() : "", oTxt: hasD ? dels[j] : "",
+                nLn: hasA ? nextN() : "", nTxt: hasA ? adds[j] : ""
+              });
+            }
+          }
+        }
+        h.pairs = pairs;
+      }
+    }
+    return files.filter(f => f.hunks.length > 0);
+  }
+
+  function stepDiffFiles(st, cwd){
+    if (!st || !st.tool_calls) return [];
+    const all = [];
+    for (const tc of st.tool_calls) {
+      if (tc.diff) all.push(...parsePatchFiles(tc.diff, cwd));
+    }
+    return all;
+  }
+
+  function stepPlainDigest(st, lang){
+    const pills = [];
+    const ops = [];
+    for (const tc of st.tool_calls || []) for (const op of tc.file_ops || []) ops.push(op);
+    const created = new Set(ops.filter(o => o.op === "write" && o.created && !o.outside).map(o => o.path)).size;
+    const edited = new Set(ops.filter(o => o.op === "write" && !o.created && !o.outside).map(o => o.path)).size;
+    const deleted = new Set(ops.filter(o => o.op === "delete" && !o.outside).map(o => o.path)).size;
+    const read = new Set(ops.filter(o => o.op === "read" && !o.outside).map(o => o.path)).size;
+    const outside = new Set(ops.filter(o => o.outside).map(o => o.path)).size;
+    if (outside) pills.push({cls: "bad", txt: lang === "zh" ? `🚨 越界 ${outside}` : `🚨 outside ${outside}`});
+    if (created) pills.push({cls: "teal", txt: lang === "zh" ? `新建 ${created} 文件` : `new ${created}`});
+    if (edited) pills.push({cls: "", txt: lang === "zh" ? `修改 ${edited} 文件` : `edit ${edited}`});
+    if (deleted) pills.push({cls: "bad", txt: lang === "zh" ? `删除 ${deleted} 文件` : `del ${deleted}`});
+    if (read && !created && !edited) pills.push({cls: "", txt: lang === "zh" ? `读取 ${read} 文件` : `read ${read}`});
+    if (st.lines_added || st.lines_removed) pills.push({cls: "teal", txt: `+${st.lines_added}/-${st.lines_removed}`});
+    const codes = (st.tool_calls || []).map(tc => tc.exit_code).filter(x => x != null);
+    if (codes.some(c => c !== 0)) pills.push({cls: "bad", txt: `exit ${codes.find(c => c !== 0)}`});
+    else if (codes.length && st.kind === "verify") pills.push({cls: "ok", txt: lang === "zh" ? "自测 exit 0" : "check exit 0"});
+    const cmdN = (st.tool_calls || []).reduce((a, tc) => a + (tc.commands ? tc.commands.length : 0), 0);
+    if (cmdN > 1) pills.push({cls: "", txt: `${cmdN} cmds`});
+    return pills;
+  }
+
+  function buildReplayFrames(tr, filterMode){
+    const L = t();
+    const frames = [];
+    const steps = tr.steps || [];
+    const chByStep = new Map();
+    for (const ch of tr.chapters || []) for (const sid of ch.step_ids || []) chByStep.set(sid, ch);
+    let accTok = 0, accCost = 0, accAdd = 0, accDel = 0;
+    const stepAcc = new Map();
+    for (const s of steps) {
+      accTok += Number(s.prompt_tokens || 0) + Number(s.completion_tokens || 0);
+      accCost += Number(s.cost_usd || 0);
+      accAdd += Number(s.lines_added || 0);
+      accDel += Number(s.lines_removed || 0);
+      stepAcc.set(s.step_id, {tok: accTok, cost: accCost, add: accAdd, del: accDel});
+    }
+    const mode = filterMode || "active";
+    let kept = steps.filter(s => {
+      if (mode === "all") return true;
+      if (mode === "key") return s.is_key || s.kind === "edit" || s.kind === "verify" || s.kind === "error" || s.kind === "deliver" || s.kind === "control" || (s.signals && s.signals.length > 0);
+      return s.kind !== "context";
+    });
+    if (!kept.length && steps.length) kept = steps;
+    for (const s of kept) {
+      const acc = stepAcc.get(s.step_id) || {tok: 0, cost: 0, add: 0, del: 0};
+      const ch = chByStep.get(s.step_id);
+      frames.push({
+        type: "step",
+        id: "s-" + s.step_id,
+        step: s,
+        step_id: s.step_id,
+        kind: s.kind,
+        color: (s.signals && s.signals.some(z => z.category === "hack")) ? "#dc2626" : (KIND_COLORS[s.kind] || "#64748b"),
+        hasHack: Boolean(s.signals && s.signals.some(z => z.category === "hack")),
+        rel_sec: s.rel_sec,
+        phaseTitle: ch ? (state.lang === "zh" ? ch.title_zh : ch.title_en) : kindLabel(s.kind),
+        title: state.lang === "zh" ? s.title_zh : s.title_en,
+        acc
+      });
+    }
+
+    const isControl = steps.length <= 1;
+    const pt = tr.phase_timings;
+    if (isControl && pt && pt.stages && Object.keys(pt.stages).length) {
+      const entries = Object.entries(pt.stages);
+      let stageAcc = 0;
+      const dl = Number(pt.deadline_sec || 0);
+      const totEl = Number(pt.elapsed_sec || entries.reduce((a, [, v]) => a + Number(v || 0), 0));
+      const matchedCids = new Set();
+      entries.forEach(([sname, sval], si) => {
+        const dur = Number(sval || 0);
+        stageAcc += dur;
+        const hits = (tr.constraints || []).filter(c => {
+          if (c.id === sname) return true;
+          if (sname === "native-profiles" && /bus|peak|stop|route|delay|vehicle|schedule|validation|headway|trip/i.test(c.id)) return true;
+          return false;
+        });
+        hits.forEach(c => matchedCids.add(c.id));
+        const hasFail = hits.some(c => c.status === "failed" || c.crashed);
+        frames.push({
+          type: "vstage",
+          id: "vs-" + sname,
+          stageName: sname,
+          stageIdx: si,
+          stageDur: dur,
+          cumSec: stageAcc,
+          totalSec: totEl,
+          deadlineSec: dl,
+          checkedUpTo: new Set(matchedCids),
+          stageConstraints: hits,
+          kind: "vstage",
+          color: hasFail ? "#dc2626" : (STAGE_COLORS[sname] || "#0284c7"),
+          hasHack: false,
+          rel_sec: stageAcc,
+          phaseTitle: state.lang === "zh" ? "Verifier 实测阶段" : "Verifier stage",
+          title: `${sname} (${fmtDur(dur)})`,
+          acc: {tok: accTok, cost: accCost, add: accAdd, del: accDel}
+        });
+      });
+    }
+
+    if ((tr.constraints && tr.constraints.length) || tr.test_stdout || tr.exception_text) {
+      const failN = (tr.constraints || []).filter(c => c.status === "failed" || c.crashed).length;
+      const passN = (tr.constraints || []).filter(c => c.status === "passed" && !c.crashed).length;
+      frames.push({
+        type: "verifier",
+        id: "verifier-final",
+        kind: "verifier",
+        color: tr.outcome === "pass" ? "#059669" : tr.outcome === "fail" ? "#dc2626" : "#7c3aed",
+        hasHack: false,
+        rel_sec: tr.duration_sec || tr.verifier_sec || null,
+        phaseTitle: state.lang === "zh" ? "Verifier 最终验收" : "Verifier verdict",
+        title: tr.constraints.length
+          ? (state.lang === "zh" ? `Verifier 验收：${passN}/${tr.constraints.length} 通过` + (failN ? ` · ${failN} 根因失败` : "") : `Verifier: ${passN}/${tr.constraints.length} passed` + (failN ? ` · ${failN} root fail` : ""))
+          : (state.lang === "zh" ? "Verifier 执行日志" : "Verifier output"),
+        acc: {tok: accTok, cost: accCost, add: accAdd, del: accDel}
+      });
+    }
+    return frames;
+  }
+
+  function buildWorkspaceSnapshot(tr, upToStepId, currentStepId){
+    const map = new Map();
+    const totalFiles = new Set();
+    const touchedNow = new Set();
+    const preserved = new Set();
+    for (const grp of ["outside", "modified", "read_only"]) {
+      for (const f of (tr.files && tr.files[grp]) || []) {
+        if (f.sensitive && !f.created) preserved.add(f.path);
+      }
+    }
+    for (const s of tr.steps || []) {
+      for (const tc of s.tool_calls || []) {
+        for (const op of tc.file_ops || []) {
+          totalFiles.add(op.path);
+          if (upToStepId != null && s.step_id > upToStepId) continue;
+          let rec = map.get(op.path);
+          if (!rec) {
+            rec = {path: op.path, status: "read", outside: Boolean(op.outside), created: false, sensitive: preserved.has(op.path), lastStep: s.step_id, lastWriteStep: null};
+            map.set(op.path, rec);
+          }
+          rec.lastStep = s.step_id;
+          if (op.outside) rec.outside = true;
+          if (op.op === "delete") { rec.status = "delete"; rec.lastWriteStep = s.step_id; }
+          else if (op.op === "write") {
+            if (op.created && rec.status === "read") { rec.status = "create"; rec.created = true; }
+            else if (rec.status !== "create") { rec.status = "write"; }
+            rec.lastWriteStep = s.step_id;
+          }
+          if (currentStepId != null && s.step_id === currentStepId) touchedNow.add(op.path);
+        }
+      }
+    }
+    const items = [...map.values()];
+    const outItems = items.filter(x => x.outside).sort((a, b) => a.path.localeCompare(b.path));
+    const inItems = items.filter(x => !x.outside).sort((a, b) => a.path.localeCompare(b.path));
+    const dirs = new Map();
+    for (const it of inItems) {
+      const idx = it.path.lastIndexOf("/");
+      const dir = idx >= 0 ? it.path.slice(0, idx) : ".";
+      const base = idx >= 0 ? it.path.slice(idx + 1) : it.path;
+      if (!dirs.has(dir)) dirs.set(dir, []);
+      dirs.get(dir).push({...it, base});
+    }
+    return {
+      outItems,
+      dirs: [...dirs.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+      touchedNow,
+      shownCount: items.length,
+      totalCount: totalFiles.size,
+      upcomingCount: Math.max(0, totalFiles.size - items.length),
+      newCount: inItems.filter(x => x.status === "create").length,
+      modCount: inItems.filter(x => x.status === "write" || x.status === "delete").length
+    };
+  }
+
+  function extractStructuredMetrics(rawText, constraints){
+    const kpis = [];
+    const tables = [];
+    const seenKpi = new Set();
+    const pushKpi = (val, lbl) => {
+      const key = val + "|" + lbl;
+      if (seenKpi.has(key) || kpis.length >= 12) return;
+      seenKpi.add(key);
+      kpis.push({val: String(val), lbl: String(lbl)});
+    };
+    for (const c of constraints || []) {
+      const txt = c.measured || c.error || "";
+      const m = txt.match(/(-?\d+(?:\.\d+)?(?:\s*(?:%|s|ms|min|m|h|km|MB|GB|\/\d+))?)\s+([A-Za-z\u4e00-\u9fff][A-Za-z0-9_\s\-\/\u4e00-\u9fff]{2,26})/);
+      if (m) pushKpi(m[1].trim(), `${c.id}: ${m[2].trim()}`);
+      else if (c.measured && c.measured.length <= 28) pushKpi(c.measured, c.id);
+    }
+    const text = String(rawText || "");
+    if (text.trim()) {
+      const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+      const jsonObjs = [];
+      for (const ln of lines.slice(0, 120)) {
+        if ((ln.startsWith("{") && ln.endsWith("}")) && ln.length <= 2500) {
+          try {
+            const obj = JSON.parse(ln);
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) jsonObjs.push(obj);
+          } catch (_) {}
+        }
+      }
+      if (!jsonObjs.length && text.trim().startsWith("{") && text.trim().length <= 16000) {
+        try {
+          const obj = JSON.parse(text.trim());
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) jsonObjs.push(obj);
+        } catch (_) {}
+      }
+      if (jsonObjs.length === 1) {
+        const entries = Object.entries(jsonObjs[0]).slice(0, 30);
+        tables.push({
+          title: "JSON Output",
+          headers: ["Key", "Value"],
+          rows: entries.map(([k, v]) => [k, typeof v === "object" ? clipStr(JSON.stringify(v), 120) : String(v)])
+        });
+      } else if (jsonObjs.length > 1) {
+        const cols = [...new Set(jsonObjs.slice(0, 12).flatMap(o => Object.keys(o)))].slice(0, 8);
+        tables.push({
+          title: `JSONL Sample (${jsonObjs.length} rows)`,
+          headers: cols,
+          rows: jsonObjs.slice(0, 15).map(o => cols.map(c => o[c] == null ? "—" : (typeof o[c] === "object" ? clipStr(JSON.stringify(o[c]), 60) : clipStr(String(o[c]), 60))))
+        });
+      }
+      const csvLines = lines.filter(l => {
+        if (l.startsWith("{") || l.startsWith("[") || l.includes("Traceback")) return false;
+        const commas = (l.match(/,/g) || []).length;
+        return commas >= 2 && commas <= 10 && l.length < 220;
+      });
+      if (csvLines.length >= 3) {
+        const targetCols = csvLines[0].split(",").length;
+        const aligned = csvLines.filter(l => l.split(",").length === targetCols).slice(0, 16);
+        if (aligned.length >= 3) {
+          tables.push({
+            title: `CSV / Table Preview (${aligned.length} rows)`,
+            headers: aligned[0].split(",").map(s => clipStr(s.trim(), 28)),
+            rows: aligned.slice(1).map(l => l.split(",").map(s => clipStr(s.trim(), 40)))
+          });
+        }
+      }
+      const kvRe = /\b([A-Za-z][A-Za-z0-9_.-]{1,22})\s*[:=]\s*(-?\d+(?:\.\d+)?(?:%|s|ms|MB|GB|x)?)\b/g;
+      let km;
+      while ((km = kvRe.exec(text.slice(0, 6000))) !== null && kpis.length < 12) {
+        if (/^(?:line|col|exit|chunk_id|step_id)$/i.test(km[1])) continue;
+        pushKpi(km[2], km[1]);
+      }
+    }
+    return {kpis, tables};
+  }
+
+  function renderSideBySideDiff(files, selIdx, mode){
+    const L = t();
+    if (!files.length) return `<div class="data-pane muted small">${esc(L.rpNoDiff)}</div>`;
+    const idx = Math.max(0, Math.min(files.length - 1, selIdx || 0));
+    const f = files[idx];
+    const tabs = files.map((it, i) => {
+      const base = it.path.split("/").pop() || it.path;
+      const stat = `${it.added ? "+" + it.added : ""}${it.added && it.removed ? "/" : ""}${it.removed ? "-" + it.removed : ""}`;
+      return `<button class="sdiff-ftab ${i === idx ? "active" : ""}" data-action="rp-diff-file" data-val="${i}" data-tip="${esc(it.path)}">${it.kind === "add" ? "✨ " : it.kind === "delete" ? "🗑 " : ""}${esc(base)}${stat ? ` <span style="opacity:.75">${stat}</span>` : ""}</button>`;
+    }).join("");
+    const useSingleNew = f.kind === "add" && mode === "split" && f.removed === 0;
+    const rows = [];
+    if (useSingleNew || mode === "unified") {
+      for (const h of f.hunks) {
+        if (!useSingleNew) rows.push(`<tr class="sd-hunk"><td colspan="3">${esc(h.header)}</td></tr>`);
+        let o = h.oldLn, n = h.newLn;
+        for (const it of h.raw) {
+          if (it.t === "add") rows.push(`<tr><td class="ln"></td><td class="ln">${n == null ? "·" : n++}</td><td class="sd-add">${useSingleNew ? esc(it.s) : "+" + esc(it.s)}</td></tr>`);
+          else if (it.t === "del") rows.push(`<tr><td class="ln">${o == null ? "·" : o++}</td><td class="ln"></td><td class="sd-del">-${esc(it.s)}</td></tr>`);
+          else if (it.t === "note") rows.push(`<tr class="sd-hunk"><td colspan="3">${esc(it.s)}</td></tr>`);
+          else rows.push(`<tr><td class="ln">${o == null ? "·" : o++}</td><td class="ln">${n == null ? "·" : n++}</td><td> ${esc(it.s)}</td></tr>`);
+        }
+      }
+      const hdrBadge = f.kind === "add" ? `<span class="badge teal">${L.rpNewFileTag}</span>` : f.kind === "delete" ? `<span class="badge bad">${L.rpDelFileTag}</span>` : "";
+      return `<div class="sdiff-bar">
+        <div class="sdiff-files">${tabs}</div>
+        <div class="rp-btn-group">
+          ${hdrBadge}
+          <button class="sm ${mode === "split" ? "active" : ""}" data-action="rp-diff-mode" data-val="split">${esc(L.rpSplit)}</button>
+          <button class="sm ${mode === "unified" ? "active" : ""}" data-action="rp-diff-mode" data-val="unified">${esc(L.rpUnified)}</button>
+        </div>
+      </div>
+      <div style="padding:5px 11px;font-family:var(--mono);font-size:11px;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface)">${esc(f.path)} · <span style="color:var(--ok)">+${f.added}</span> / <span style="color:var(--bad)">-${f.removed}</span></div>
+      <table class="sdiff-table single">${useSingleNew ? `<colgroup><col style="width:0"><col style="width:42px"><col></colgroup>` : `<colgroup><col style="width:38px"><col style="width:38px"><col></colgroup>`}<tbody>${rows.join("")}</tbody></table>`;
+    }
+    rows.push(`<tr class="sd-hunk"><td colspan="2" class="sd-mid">${esc(L.rpBefore)}</td><td colspan="2">${esc(L.rpAfter)}</td></tr>`);
+    for (const h of f.hunks) {
+      rows.push(`<tr class="sd-hunk"><td colspan="4">${esc(h.header)}</td></tr>`);
+      for (const p of h.pairs) {
+        if (p.t === "note") {
+          rows.push(`<tr class="sd-hunk"><td colspan="4">${esc(p.oTxt)}</td></tr>`);
+        } else {
+          const lc = p.t === "del" || p.t === "chg" ? "sd-del" : (p.t === "add" ? "sd-empty" : "");
+          const rc = p.t === "add" || p.t === "chg" ? "sd-add" : (p.t === "del" ? "sd-empty" : "");
+          rows.push(`<tr><td class="ln">${p.oLn}</td><td class="${lc} sd-mid">${esc(p.oTxt)}</td><td class="ln">${p.nLn}</td><td class="${rc}">${esc(p.nTxt)}</td></tr>`);
+        }
+      }
+    }
+    return `<div class="sdiff-bar">
+      <div class="sdiff-files">${tabs}</div>
+      <div class="rp-btn-group">
+        <button class="sm ${mode === "split" ? "active" : ""}" data-action="rp-diff-mode" data-val="split">${esc(L.rpSplit)}</button>
+        <button class="sm ${mode === "unified" ? "active" : ""}" data-action="rp-diff-mode" data-val="unified">${esc(L.rpUnified)}</button>
+      </div>
+    </div>
+    <div style="padding:5px 11px;font-family:var(--mono);font-size:11px;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface)">${esc(f.path)} · <span style="color:var(--ok)">+${f.added}</span> / <span style="color:var(--bad)">-${f.removed}</span></div>
+    <div style="overflow-x:auto"><table class="sdiff-table"><colgroup><col style="width:30px"><col style="width:calc(50% - 30px)"><col style="width:30px"><col style="width:calc(50% - 30px)"></colgroup><tbody>${rows.join("")}</tbody></table></div>`;
+  }
+
+  function renderVerifierCompare(tr, review){
+    const L = t();
+    const checkSteps = [...(tr.steps || [])].reverse().filter(s => (s.kind === "verify" || s.kind === "error") && s.tool_calls && s.tool_calls.length);
+    const lastCheck = checkSteps[0] || null;
+    const failed = (tr.constraints || []).filter(c => c.status === "failed" || c.crashed);
+    const blocked = (tr.constraints || []).filter(c => c.status === "blocked" && !c.crashed);
+    const passed = (tr.constraints || []).filter(c => c.status === "passed" && !c.crashed);
+    const leftCmds = lastCheck ? lastCheck.tool_calls.map(tc => {
+      const cmd = (tc.commands && tc.commands.length) ? tc.commands.join("\n") : clipStr(tc.input || "", 600);
+      const ec = tc.exit_code;
+      return `<div class="term-wrap" style="background:#0d1117;color:#d7dee9;border-radius:7px;padding:9px 10px;max-height:220px;overflow:auto">
+        <div class="term-cmd" style="margin-bottom:5px"><span class="term-prompt">$</span> ${esc(clipStr(cmd, 800))}</div>
+        ${tc.output ? `<pre class="term-out">${colorizeTerminalText(clipStr(tc.output, 2200))}</pre>` : `<span style="color:#64748b">(empty output)</span>`}
+        ${ec != null ? `<div class="term-meta"><span>Step #${lastCheck.step_id}</span><span class="${ec === 0 ? "exit-ok" : "exit-bad"}">exit ${ec}</span></div>` : ""}
+      </div>`;
+    }).join("") : `<div class="small muted" style="padding:10px;background:var(--well);border-radius:7px">${esc(L.rpNoSelfTest)}</div>`;
+
+    const failCards = failed.length ? failed.map(c => {
+      const fval = (review.constraints[c.id] && review.constraints[c.id].fair) || "";
+      const down = (tr.constraints || []).filter(x => (x.blocked_by || []).some(b => String(b).split("[")[0] === c.id)).length;
+      return `<div style="border:1px solid var(--bad-border);background:var(--bad-soft);border-radius:7px;padding:7px 9px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <code style="color:var(--bad-ink);font-weight:700">❌ ${esc(c.id)}</code>
+          <span class="badge">${esc(c.group.toUpperCase())}${down ? ` · → ${down} BLKD` : ""}</span>
+        </div>
+        ${c.error ? `<div class="mono" style="font-size:11px;margin-top:4px;color:var(--bad-ink);white-space:pre-wrap;word-break:break-word">${esc(clipStr(c.error, 450))}</div>` : ""}
+        <div class="pill-group" style="margin-top:6px">
+          <button class="sm ${fval === "fair" ? "active" : ""}" data-action="c-fair" data-cid="${esc(c.id)}" data-val="fair">✓ ${L.fairOk}</button>
+          <button class="sm ${fval === "strict" ? "active" : ""}" data-action="c-fair" data-cid="${esc(c.id)}" data-val="strict">⚖️ ${L.fairStrict}</button>
+          <button class="sm ${fval === "spec" ? "active" : ""}" data-action="c-fair" data-cid="${esc(c.id)}" data-val="spec">📋 ${L.fairSpec}</button>
+        </div>
+      </div>`;
+    }).join("") : (tr.outcome === "pass" ? `<div style="padding:8px 10px;border-radius:7px;background:var(--ok-soft);color:var(--ok-ink);border:1px solid var(--ok-border)">✅ ${esc(L.allPassedMsg)}</div>` : `<div class="small muted">${esc(L.ungradedMsg)}</div>`);
+
+    return `<div class="vs-grid">
+      <div class="vs-col">
+        <div class="vs-hdr"><span>${esc(L.rpAgentSelf)}</span>${lastCheck ? `<button class="sm ghost" data-action="replay-step" data-sid="${lastCheck.step_id}">#${lastCheck.step_id}</button>` : ""}</div>
+        <div class="vs-body">
+          ${leftCmds}
+          <div>
+            <div class="small muted" style="font-weight:600;margin-bottom:3px">${esc(L.agentClaim)}</div>
+            <div style="background:var(--well);border:1px solid var(--border);border-radius:7px;padding:8px 10px;white-space:pre-wrap;word-break:break-word;max-height:170px;overflow:auto">${esc(tr.final_claim ? clipStr(tr.final_claim, 1200) : L.noAgentClaim)}</div>
+          </div>
+        </div>
+      </div>
+      <div class="vs-col ${failed.length ? "bad" : tr.outcome === "pass" ? "ok" : ""}">
+        <div class="vs-hdr"><span>${esc(L.rpVerifierReal)}</span><span class="mono" style="font-size:11px">${passed.length}P · ${failed.length}F · ${blocked.length}B</span></div>
+        <div class="vs-body">
+          ${failCards}
+          ${tr.exception_text ? `<div class="term-wrap" style="background:#1c1215;color:#fca5a5;border-radius:7px;padding:8px;max-height:160px;overflow:auto"><pre>${esc(clipStr(tr.exception_text, 1500))}</pre></div>` : ""}
+          ${tr.test_stdout ? `<div>
+            <div class="small muted" style="font-weight:600;margin-bottom:3px">test-stdout.txt</div>
+            <div class="term-wrap" style="background:#0d1117;color:#d7dee9;border-radius:7px;padding:9px 10px;max-height:230px;overflow:auto"><pre class="term-out">${colorizeTerminalText(clipStr(tr.test_stdout, 4000))}</pre></div>
+          </div>` : ""}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderReplayStudio(tr, review){
+    const L = t();
+    const frames = buildReplayFrames(tr, state.replayFilter);
+    if (!frames.length) return `<div class="card card-pad muted">${esc(L.noMatchSteps)}</div>`;
+    const idx = Math.max(0, Math.min(frames.length - 1, state.replayIdx || 0));
+    state.replayIdx = idx;
+    const fr = frames[idx];
+    const hasCtx = (tr.steps || []).some(s => s.kind === "context");
+    const isMulti = (tr.steps || []).length > 1;
+    const hasAnyFiles = Boolean(tr.files && (tr.files.outside.length || tr.files.modified.length || tr.files.read_only.length));
+    const vIdx = frames.findIndex(x => x.type === "verifier");
+
+    const filmHtml = frames.map((f, i) => {
+      const cls = i === idx ? "active" : (i < idx ? "past" : "");
+      const tip = `${L.rpFrameLabel(i + 1, frames.length)}${f.step_id != null ? " · Step #" + f.step_id : ""}||${f.phaseTitle}: ${clipStr(f.title, 70)}${f.rel_sec != null ? "||" + fmtRel(f.rel_sec) : ""}`;
+      return `<button class="rf-seg ${cls}" style="background:${f.color}" data-action="rp-goto" data-val="${i}" data-tip="${esc(tip)}">${f.hasHack ? `<i class="rf-pip"></i>` : ""}</button>`;
+    }).join("");
+
+    let leftPaneTitle = L.rpTreeFiles, leftPaneMeta = "", leftPaneBody = "";
+    if (hasAnyFiles) {
+      const upTo = fr.type === "step" ? fr.step_id : null;
+      const curSid = fr.type === "step" ? fr.step_id : null;
+      const snap = buildWorkspaceSnapshot(tr, upTo, curSid);
+      leftPaneMeta = `${snap.shownCount}/${snap.totalCount}`;
+      const renderFileBtn = (it, label) => {
+        const isNow = snap.touchedNow.has(it.path);
+        const tagCls = it.outside ? "outside" : it.status;
+        const tagTxt = it.outside ? "OUT" : it.status === "create" ? "NEW" : it.status === "write" ? "MOD" : it.status === "delete" ? "DEL" : "READ";
+        const tip = `${it.path}||state: ${tagTxt}${it.sensitive ? " (test/protected)" : ""} · last @ #${it.lastStep}||Click to view diff / step`;
+        return `<button class="ft-file ${isNow ? "now" : ""} ${it.outside ? "out" : ""}" data-action="rp-pick-file" data-path="${esc(it.path)}" data-tip="${esc(tip)}">
+          <span class="ft-name">${it.sensitive ? "🔒 " : ""}${esc(label)}</span>
+          <span class="ft-tag ${tagCls}">${tagTxt}</span>
+        </button>`;
+      };
+      const parts = [];
+      if (snap.outItems.length) {
+        parts.push(`<div class="ft-section out"><span>🚨 OUTSIDE</span><span>${snap.outItems.length}</span></div>`);
+        parts.push(snap.outItems.map(it => renderFileBtn(it, it.path)).join(""));
+      }
+      if (snap.dirs.length) {
+        parts.push(`<div class="ft-section"><span>WORKSPACE</span><span>+${snap.newCount} / ~${snap.modCount}</span></div>`);
+        for (const [dir, list] of snap.dirs) {
+          if (dir !== ".") parts.push(`<div class="ft-dir" title="${esc(dir)}">📂 ${esc(dir)}</div>`);
+          parts.push(list.map(it => renderFileBtn(it, it.base)).join(""));
+        }
+      }
+      if (!parts.length) parts.push(`<div class="small muted" style="padding:12px 6px;text-align:center">${esc(L.rpNoFilesYet)}</div>`);
+      if (snap.upcomingCount > 0) parts.push(`<div class="small muted" style="padding:10px 6px 4px;border-top:1px dashed var(--border);margin-top:8px;font-size:11px">⏳ ${esc(L.rpUpcoming(snap.upcomingCount))}</div>`);
+      leftPaneBody = parts.join("");
+    } else {
+      leftPaneTitle = L.rpTreeConstraints;
+      const cs = tr.constraints || [];
+      leftPaneMeta = `${cs.filter(c => c.status === "passed").length}/${cs.length}`;
+      leftPaneBody = cs.map(c => {
+        const revealed = fr.type === "verifier" || (fr.type === "vstage" && fr.checkedUpTo.has(c.id));
+        const activeNow = fr.type === "vstage" && fr.stageConstraints.some(x => x.id === c.id);
+        const tagCls = !revealed ? "read" : c.crashed || c.status === "failed" ? "delete" : c.status === "blocked" ? "prot" : "create";
+        const tagTxt = !revealed ? "…" : c.crashed ? "ERR" : c.status === "passed" ? "PASS" : c.status === "blocked" ? "BLKD" : "FAIL";
+        const tip = `${c.id} (${c.group})||${c.measured || c.error || c.statement || ""}`;
+        return `<button class="ft-file ${activeNow ? "now" : ""}" style="padding-left:7px" data-action="jump-constraint" data-tid="${esc(tr.id)}" data-cid="${esc(c.id)}" data-tip="${esc(tip)}">
+          <span class="ft-name">${esc(c.id)}</span>
+          <span class="ft-tag ${tagCls}">${tagTxt}</span>
+        </button>`;
+      }).join("") || `<div class="small muted" style="padding:12px 6px">${esc(L.noFiles)}</div>`;
+    }
+
+    const feedHtml = frames.map((f, i) => {
+      const relCls = i === idx ? "active" : (i < idx ? "past" : "future");
+      const kCls = f.hasHack ? "k-hack" : ("k-" + f.kind);
+      const isAct = i === idx;
+      if (f.type === "step") {
+        const s = f.step;
+        const pills = stepPlainDigest(s, state.lang);
+        const pinned = review.pins.some(p => p.step_id === s.step_id);
+        const body = isAct ? `
+          ${s.kind === "control" ? `<div class="ctrl-banner" style="margin-top:6px">ℹ️ ${esc(L.rpControlHint)}</div>` : ""}
+          ${s.message && s.kind !== "control" ? `<div class="rf-msg">${esc(clipStr(s.message, 1200))}</div>` : ""}
+          ${s.reasoning ? `<details style="margin-top:5px"><summary class="small muted" style="cursor:pointer">🧠 ${esc(L.thinking)}</summary><div class="rf-msg" style="font-size:11.3px;color:var(--muted)">${esc(clipStr(s.reasoning, 1200))}</div></details>` : ""}
+          ${s.signals && s.signals.length ? `<div class="rf-digest" style="margin-top:5px">${s.signals.map(sg => `<span class="rf-pill ${sg.category === "hack" ? "bad" : sg.category === "strict" ? "warn" : ""}">${sg.category === "hack" ? "🚨" : sg.category === "strict" ? "⚖️" : "🔧"} ${esc(state.lang === "zh" ? sg.title_zh : sg.title_en)}</span>`).join("")}</div>` : ""}
+        ` : (s.message && s.kind !== "control" ? `<div class="small muted" style="margin-top:2px;font-size:11.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(clipStr(s.message.replace(/\s+/g, " "), 70))}</div>` : "");
+        return `<div class="rf-card ${relCls} ${kCls}" data-rf-idx="${i}" data-action="rp-goto" data-val="${i}">
+          <div class="rf-head">
+            <span><b class="mono">#${s.step_id}</b> <span class="badge ${kindBadgeClass(s.kind)}" style="font-size:10px;padding:0 5px">${esc(kindLabel(s.kind))}</span>${pinned ? " 📌" : ""}</span>
+            <span class="mono muted">${s.rel_sec != null ? fmtRel(s.rel_sec) : ""}</span>
+          </div>
+          <div class="rf-title">${esc(clipStr(f.title, isAct ? 140 : 56))}</div>
+          ${pills.length ? `<div class="rf-digest">${pills.map(p => `<span class="rf-pill ${p.cls}">${esc(p.txt)}</span>`).join("")}</div>` : ""}
+          ${body}
+        </div>`;
+      }
+      if (f.type === "vstage") {
+        const pct = f.deadlineSec > 0 ? Math.round((f.stageDur / f.deadlineSec) * 100) : Math.round((f.stageDur / Math.max(1, f.totalSec)) * 100);
+        return `<div class="rf-card ${relCls} k-vstage" data-rf-idx="${i}" data-action="rp-goto" data-val="${i}">
+          <div class="rf-head">
+            <span><span class="badge primary" style="font-size:10px;padding:0 5px">⏱ STAGE ${f.stageIdx + 1}</span></span>
+            <span class="mono muted">${fmtDur(f.stageDur)} (${pct}%)</span>
+          </div>
+          <div class="rf-title mono">${esc(f.stageName)}</div>
+          ${f.stageConstraints.length ? `<div class="rf-digest">${f.stageConstraints.map(c => `<span class="rf-pill ${c.status === "passed" ? "ok" : c.status === "blocked" ? "warn" : "bad"}">${esc(c.id)}</span>`).join("")}</div>` : ""}
+        </div>`;
+      }
+      return `<div class="rf-card ${relCls} k-verifier" data-rf-idx="${i}" data-action="rp-goto" data-val="${i}">
+        <div class="rf-head">
+          <span class="badge ${tr.outcome === "pass" ? "ok" : tr.outcome === "fail" ? "bad" : "infra"}" style="font-size:10px;padding:0 5px">⚖️ VERIFIER</span>
+          <span class="mono muted">${fmtDur(tr.verifier_sec)}</span>
+        </div>
+        <div class="rf-title">${esc(f.title)}</div>
+      </div>`;
+    }).join("");
+
+    const dFiles = fr.type === "step" ? stepDiffFiles(fr.step, tr.cwd) : [];
+    const hasTerm = fr.type === "step" ? Boolean(fr.step.tool_calls && fr.step.tool_calls.length) : Boolean(tr.test_stdout);
+    const rawMetricsText = fr.type === "step"
+      ? (fr.step.tool_calls || []).map(tc => tc.output || "").join("\n")
+      : (tr.test_stdout || "");
+    const relConstraints = fr.type === "vstage" ? fr.stageConstraints : (fr.type === "verifier" ? tr.constraints : []);
+    const metrics = extractStructuredMetrics(rawMetricsText, relConstraints);
+    const hasData = fr.type === "vstage" || metrics.kpis.length > 0 || metrics.tables.length > 0;
+    const hasVs = Boolean((tr.constraints && tr.constraints.length) || tr.test_stdout || tr.exception_text);
+
+    let activeView = state.replayView;
+    if (activeView === "auto") {
+      if (fr.type === "verifier") activeView = "vs";
+      else if (fr.type === "vstage") activeView = "data";
+      else if (dFiles.length > 0) activeView = "diff";
+      else if (hasTerm) activeView = "term";
+      else if (fr.type === "step" && fr.step.kind === "deliver" && hasVs) activeView = "vs";
+      else activeView = "term";
+    }
+
+    let stageExitBadge = "";
+    let stageWallStr = "";
+    if (fr.type === "step" && fr.step.tool_calls && fr.step.tool_calls.length) {
+      const codes = fr.step.tool_calls.map(tc => tc.exit_code).filter(x => x != null);
+      if (codes.length) {
+        const bad = codes.find(c => c !== 0);
+        stageExitBadge = bad != null ? `<span class="exit-bad">exit ${bad} ✗</span>` : `<span class="exit-ok">exit 0 ✓</span>`;
+      }
+      const wSum = fr.step.tool_calls.reduce((a, tc) => a + Number(tc.wall_sec || 0), 0);
+      if (wSum > 0) stageWallStr = `${wSum.toFixed(2)}s`;
+    } else if (fr.type === "vstage") {
+      stageWallStr = fmtDur(fr.stageDur);
+    } else if (fr.type === "verifier") {
+      stageExitBadge = tr.outcome === "pass" ? `<span class="exit-ok">REWARD 1.0 ✓</span>` : `<span class="exit-bad">REWARD ${tr.reward ?? "ERR"}</span>`;
+    }
+
+    let stageBody = "";
+    let isDarkStage = false;
+    if (activeView === "diff") {
+      stageBody = renderSideBySideDiff(dFiles, state.replayDiffFile, state.replayDiffMode);
+    } else if (activeView === "vs") {
+      stageBody = renderVerifierCompare(tr, review);
+    } else if (activeView === "data") {
+      const blocks = [];
+      if (fr.type === "vstage") {
+        const dl = fr.deadlineSec || fr.totalSec || 1;
+        const prevPct = Math.min(100, ((fr.cumSec - fr.stageDur) / dl) * 100);
+        const curPct = Math.min(100 - prevPct, (fr.stageDur / dl) * 100);
+        blocks.push(`<div class="card card-pad" style="background:var(--well)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <b class="mono">⏱ ${esc(fr.stageName)}</b>
+            <span class="mono small">${fmtDur(fr.stageDur)} · ${L.rpBudgetUsed}: ${Math.round((fr.cumSec / dl) * 100)}% (${fmtDur(fr.cumSec)} / ${fmtDur(dl)})</span>
+          </div>
+          <div style="height:16px;border-radius:999px;background:var(--border);overflow:hidden;display:flex">
+            <div style="width:${prevPct.toFixed(1)}%;background:#64748b;opacity:.5"></div>
+            <div style="width:${Math.max(1.5, curPct).toFixed(1)}%;background:${fr.color}"></div>
+          </div>
+        </div>`);
+        if (fr.stageName === "native-profiles" && tr.runtime_wall_sec && Object.keys(tr.runtime_wall_sec).length) {
+          blocks.push(`<div class="kpi-strip">${Object.entries(tr.runtime_wall_sec).map(([k, v]) => `<div class="kpi-tile"><div class="kv">${fmtDur(v)}</div><div class="kl mono">sumo/${esc(k)}</div></div>`).join("")}</div>`);
+        }
+        if (fr.stageConstraints.length) {
+          blocks.push(`<div style="display:flex;flex-direction:column;gap:6px">${fr.stageConstraints.map(c => `<div style="border:1px solid ${c.status === "passed" ? "var(--ok-border)" : c.status === "blocked" ? "var(--warn-border)" : "var(--bad-border)"};background:${c.status === "passed" ? "var(--ok-soft)" : c.status === "blocked" ? "var(--warn-soft)" : "var(--bad-soft)"};border-radius:8px;padding:8px 10px;font-size:12px">
+            <div style="display:flex;justify-content:space-between"><b><code>${esc(c.id)}</code></b><span class="badge">${esc(c.status.toUpperCase())}</span></div>
+            ${c.measured ? `<div class="mono" style="margin-top:3px;font-size:11.5px">${esc(c.measured)}</div>` : ""}
+            ${c.error ? `<div class="mono" style="margin-top:3px;font-size:11.5px;color:var(--bad-ink)">${esc(c.error)}</div>` : ""}
+          </div>`).join("")}</div>`);
+        }
+      }
+      if (metrics.kpis.length) {
+        blocks.push(`<div><div class="small muted" style="font-weight:700;margin-bottom:6px">Extracted Metrics</div><div class="kpi-strip">${metrics.kpis.map(k => `<div class="kpi-tile"><div class="kv">${esc(clipStr(k.val, 22))}</div><div class="kl">${esc(clipStr(k.lbl, 40))}</div></div>`).join("")}</div></div>`);
+      }
+      for (const tb of metrics.tables) {
+        blocks.push(`<div><div class="small muted" style="font-weight:700;margin-bottom:5px">${esc(tb.title)}</div><div class="table-wrap"><table><thead><tr>${tb.headers.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${tb.rows.map(r => `<tr>${r.map(v => `<td class="mono" style="font-size:11px">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`);
+      }
+      if (!blocks.length) blocks.push(`<div class="small muted">${esc(L.rpNoData)}</div>`);
+      stageBody = `<div class="data-pane">${blocks.join("")}</div>`;
+    } else {
+      isDarkStage = true;
+      const cwdLbl = tr.cwd || "/workspace";
+      if (fr.type === "step") {
+        const s = fr.step;
+        if (s.tool_calls && s.tool_calls.length) {
+          stageBody = `<div class="term-wrap">${s.tool_calls.map((tc, tci) => {
+            const cmds = tc.commands && tc.commands.length ? tc.commands : [];
+            const cmdHtml = cmds.length
+              ? cmds.map(c => `<div class="term-cmd"><span class="term-prompt">agent@sandbox</span>:<span class="term-path">${esc(cwdLbl)}</span>$ ${esc(c)}</div>`).join("")
+              : `<div class="term-cmd"><span class="term-prompt">tool:</span> <span class="term-path">${esc(tc.name)}</span>${tc.diff ? ` (${parsePatchFiles(tc.diff, tr.cwd).map(x => x.path).join(", ") || "patch"})` : ""}${!tc.diff && tc.input ? "\n" + esc(clipStr(tc.input, 1600)) : ""}</div>`;
+            const outHtml = tc.output
+              ? `<pre class="term-out">${colorizeTerminalText(tc.output)}</pre>`
+              : `<div style="color:#64748b;font-style:italic">(no stdout/stderr output)</div>`;
+            const ecPill = tc.exit_code != null ? `<span class="${tc.exit_code === 0 ? "exit-ok" : "exit-bad"}">exit ${tc.exit_code}</span>` : "";
+            return `<div class="term-block">
+              ${cmdHtml}
+              ${outHtml}
+              <div class="term-meta">
+                <span>${esc(tc.name)}${tc.wall_sec != null ? " · " + tc.wall_sec.toFixed(2) + "s" : ""}${tc.lines_added || tc.lines_removed ? ` · <span style="color:#34d399">+${tc.lines_added}</span>/<span style="color:#fca5a5">-${tc.lines_removed}</span>` : ""}</span>
+                <span style="display:inline-flex;gap:6px;align-items:center">${ecPill}<button class="sm" style="background:#1e293b;border-color:#334155;color:#e2e8f0;padding:1px 7px;font-size:10.5px" data-action="copy-tc" data-sid="${s.step_id}" data-tci="${tci}">📋 ${L.copy}</button></span>
+              </div>
+            </div>`;
+          }).join("")}</div>`;
+        } else {
+          isDarkStage = false;
+          stageBody = `<div class="data-pane">
+            ${s.kind === "control" ? `<div class="ctrl-banner">ℹ️ ${esc(L.rpControlHint)}</div>` : ""}
+            <div style="font-weight:700;font-size:13px">${esc(kindLabel(s.kind))} · #${s.step_id}</div>
+            <div class="step-msg" style="white-space:pre-wrap;line-height:1.6">${esc(s.message || "(empty message)")}</div>
+            ${s.kind === "control" && tr.task_name && DATA.task.instruction ? `<details class="acc"><summary><span>📋 instruction.md</span><span class="small muted">▾</span></summary><div class="acc-body"><div class="step-msg">${esc(clipStr(DATA.task.instruction, 3000))}</div></div></details>` : ""}
+          </div>`;
+        }
+      } else {
+        stageBody = `<div class="term-wrap"><div class="term-cmd"><span class="term-prompt">verifier@harness</span>:<span class="term-path">/tests</span>$ run-verifier${fr.type === "vstage" ? " --stage " + esc(fr.stageName) : ""}</div><pre class="term-out">${colorizeTerminalText(tr.test_stdout || tr.exception_text || "(no verifier stdout captured)")}</pre></div>`;
+      }
+    }
+
+    const pinBtn = fr.type === "step" ? `<button class="sm ${review.pins.some(p => p.step_id === fr.step_id) ? "active" : ""}" data-action="open-pin" data-sid="${fr.step_id}">📌 ${review.pins.some(p => p.step_id === fr.step_id) ? L.pinnedStep : L.pinStep}</button>` : "";
+
+    return `<section class="replay-shell">
+      <div class="replay-top">
+        <div class="replay-controls">
+          <div class="rp-btn-group">
+            <button class="sm" data-action="rp-goto" data-val="0" title="First">⏮</button>
+            <button class="sm" data-action="rp-step" data-val="-1" title="Prev (←)">◀</button>
+            <button class="sm rp-play-btn ${state.replayPlaying ? "playing" : ""}" data-action="rp-toggle-play">${state.replayPlaying ? esc(L.rpPause) : esc(L.rpPlay)}</button>
+            <button class="sm" data-action="rp-step" data-val="1" title="Next (→)">▶</button>
+            ${vIdx >= 0 ? `<button class="sm" data-action="rp-goto" data-val="${vIdx}">${esc(L.rpJumpVerifier)}</button>` : ""}
+            <select id="rp-speed" class="input" style="padding:3px 6px;font-size:11.5px;width:auto">
+              ${[0.5, 1, 1.5, 2.5].map(sp => `<option value="${sp}" ${Number(state.replaySpeed) === sp ? "selected" : ""}>${sp}×</option>`).join("")}
+            </select>
+          </div>
+          ${isMulti ? `<div class="rp-btn-group">
+            ${hasCtx ? `<button class="sm ${state.replayFilter === "active" ? "active" : ""}" data-action="rp-filter" data-val="active">${esc(L.rpSkipCtx)}</button>` : ""}
+            <button class="sm ${state.replayFilter === "key" ? "active" : ""}" data-action="rp-filter" data-val="key">${esc(L.rpKeyOnly)}</button>
+            <button class="sm ${state.replayFilter === "all" ? "active" : ""}" data-action="rp-filter" data-val="all">${esc(L.rpAll)}</button>
+          </div>` : ""}
+          <div class="rp-btn-group">
+            ${pinBtn}
+            <button class="sm ${state.replayTheater ? "active" : ""}" data-action="rp-theater">${state.replayTheater ? esc(L.rpShowDock) : esc(L.rpTheater)}</button>
+          </div>
+        </div>
+        <div>
+          <div class="replay-filmstrip">${filmHtml}</div>
+          <input id="rp-scrubber" class="replay-range" type="range" min="0" max="${Math.max(0, frames.length - 1)}" value="${idx}">
+        </div>
+        <div class="replay-hud">
+          <span><b>${esc(L.rpFrameLabel(idx + 1, frames.length))}</b>${fr.step_id != null ? ` · <code class="mono">#${fr.step_id}</code>` : ""}${fr.rel_sec != null ? ` · <span class="mono">${fmtRel(fr.rel_sec)}</span>` : ""} · <span class="badge">${esc(fr.phaseTitle)}</span></span>
+          <span class="mono">${fr.acc.tok ? fmtNum(fr.acc.tok) + " tok · " : ""}${fr.acc.cost ? fmtCost(fr.acc.cost) + " · " : ""}${(fr.acc.add || fr.acc.del) ? `<span style="color:var(--ok)">+${fr.acc.add}</span>/<span style="color:var(--bad)">-${fr.acc.del}</span>` : ""}</span>
+        </div>
+      </div>
+
+      <div class="replay-grid">
+        <div class="rp-pane rp-tree">
+          <div class="rp-pane-hdr"><span>${esc(leftPaneTitle)}</span><span class="mono muted" style="font-size:11px">${esc(leftPaneMeta)}</span></div>
+          <div class="rp-pane-body">${leftPaneBody}</div>
+        </div>
+
+        <div class="rp-pane rp-feed">
+          <div class="rp-pane-hdr"><span>${esc(L.rpFeedTitle)}</span><span class="mono muted" style="font-size:11px">${idx + 1}/${frames.length}</span></div>
+          <div id="rp-feed-list" class="rp-pane-body">${feedHtml}</div>
+        </div>
+
+        <div class="rp-pane rp-stage">
+          <div class="stage-chrome">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <span class="stage-dots"><i style="background:#ef4444"></i><i style="background:#f59e0b"></i><i style="background:#10b981"></i></span>
+              <span class="stage-cwd" title="${esc(tr.cwd || "/workspace")}">${esc(fr.type === "verifier" || fr.type === "vstage" ? "/tests (verifier)" : (tr.cwd || "/workspace"))}</span>
+              ${stageExitBadge}
+              ${stageWallStr ? `<span class="mono" style="font-size:10.5px;color:#94a3b8">${esc(stageWallStr)}</span>` : ""}
+            </div>
+            <div class="stage-tabs">
+              <button class="${activeView === "term" ? "active" : ""}" data-action="rp-view" data-val="term">${esc(L.rpStageTerm)}</button>
+              <button class="${activeView === "diff" ? "active" : ""}" data-action="rp-view" data-val="diff">${esc(L.rpStageDiff)}${dFiles.length ? ` (${dFiles.length})` : ""}</button>
+              <button class="${activeView === "data" ? "active" : ""}" data-action="rp-view" data-val="data">${esc(L.rpStageData)}${hasData && (metrics.kpis.length || metrics.tables.length) ? ` (${metrics.kpis.length + metrics.tables.length})` : ""}</button>
+              ${hasVs ? `<button class="${activeView === "vs" ? "active" : ""}" data-action="rp-view" data-val="vs">${esc(L.rpStageVs)}</button>` : ""}
+            </div>
+          </div>
+          <div class="stage-body ${isDarkStage ? "dark-stage" : ""}">${stageBody}</div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function syncReplayFeedScroll(){
+    requestAnimationFrame(() => {
+      const box = document.getElementById("rp-feed-list");
+      if (!box) return;
+      const act = box.querySelector(".rf-card.active");
+      if (!act) return;
+      const top = act.offsetTop;
+      const target = Math.max(0, top - Math.round((box.clientHeight - act.offsetHeight) * 0.35));
+      box.scrollTop = target;
+    });
+  }
+
+  function setReplayFrame(nextIdx){
+    const tr = currentTrial();
+    if (!tr) return;
+    const frames = buildReplayFrames(tr, state.replayFilter);
+    if (!frames.length) return;
+    state.replayIdx = Math.max(0, Math.min(frames.length - 1, Number(nextIdx) || 0));
+    state.replayView = "auto";
+    state.replayDiffFile = 0;
+    render();
+    syncReplayFeedScroll();
+  }
+
+  function startReplay(){
+    stopReplay();
+    const tr = currentTrial();
+    if (!tr) return;
+    const frames = buildReplayFrames(tr, state.replayFilter);
+    if (frames.length <= 1) return;
+    if (state.replayIdx >= frames.length - 1) state.replayIdx = 0;
+    state.replayPlaying = true;
+    const ms = Math.max(500, Math.round(2000 / Number(state.replaySpeed || 1)));
+    replayTimer = setInterval(() => {
+      const cur = currentTrial();
+      if (!cur || state.tab !== "inspect" || state.subtab !== "replay") { stopReplay(); return; }
+      const fl = buildReplayFrames(cur, state.replayFilter);
+      if (state.replayIdx >= fl.length - 1) { stopReplay(); render(); return; }
+      state.replayIdx++;
+      state.replayView = "auto";
+      state.replayDiffFile = 0;
+      render();
+      syncReplayFeedScroll();
+    }, ms);
+    render();
+    syncReplayFeedScroll();
+  }
+
+  function openStepInReplay(sid){
+    const tr = currentTrial();
+    if (!tr) return;
+    stopReplay();
+    state.tab = "inspect";
+    state.subtab = "replay";
+    let frames = buildReplayFrames(tr, state.replayFilter);
+    let fi = frames.findIndex(f => f.type === "step" && f.step_id === sid);
+    if (fi < 0) {
+      state.replayFilter = "all";
+      frames = buildReplayFrames(tr, "all");
+      fi = frames.findIndex(f => f.type === "step" && f.step_id === sid);
+    }
+    state.replayIdx = fi >= 0 ? fi : 0;
+    state.replayView = "auto";
+    state.replayDiffFile = 0;
+    render();
+    syncReplayFeedScroll();
+  }
+
+  function pickReplayFile(path){
+    const tr = currentTrial();
+    if (!tr) return;
+    stopReplay();
+    const frames = buildReplayFrames(tr, state.replayFilter);
+    const cur = frames[state.replayIdx];
+    if (cur && cur.type === "step") {
+      const dfs = stepDiffFiles(cur.step, tr.cwd);
+      const di = dfs.findIndex(f => f.path === path || f.path.endsWith("/" + path) || path.endsWith("/" + f.path));
+      if (di >= 0) {
+        state.replayView = "diff";
+        state.replayDiffFile = di;
+        render();
+        return;
+      }
+    }
+    let best = -1, bestDiffIdx = -1;
+    for (let i = state.replayIdx; i >= 0; i--) {
+      const f = frames[i];
+      if (f.type !== "step") continue;
+      const dfs = stepDiffFiles(f.step, tr.cwd);
+      const di = dfs.findIndex(x => x.path === path || x.path.endsWith("/" + path) || path.endsWith("/" + x.path));
+      if (di >= 0) { best = i; bestDiffIdx = di; break; }
+      const hit = (f.step.tool_calls || []).some(tc => (tc.file_ops || []).some(o => o.path === path));
+      if (hit && best < 0) best = i;
+    }
+    if (best >= 0) {
+      state.replayIdx = best;
+      state.replayView = bestDiffIdx >= 0 ? "diff" : "term";
+      state.replayDiffFile = bestDiffIdx >= 0 ? bestDiffIdx : 0;
+      render();
+      syncReplayFeedScroll();
+    }
+  }
+
   function renderVisualTab(tr, review){
     const L = t();
     const isMulti = tr.steps.length > 1;
@@ -2236,6 +3352,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
             <b>${esc(state.lang === "zh" ? prevStep.title_zh : prevStep.title_en)}</b>
           </div>
           <div class="pill-group">
+            <button class="sm" data-action="replay-step" data-sid="${prevStep.step_id}">${esc(L.rpOpenReplay)}</button>
             <button class="sm" data-action="open-pin" data-sid="${prevStep.step_id}">📌 ${L.pinStep}</button>
             <button class="sm primary" data-action="jump-step" data-sid="${prevStep.step_id}">${esc(L.openInTimeline)}</button>
             <button class="sm ghost" data-action="close-preview">✕</button>
@@ -2513,7 +3630,8 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     const radar = svgRadar([{name: shortTrialLabel(tr), color: tr.outcome === "pass" ? "#059669" : "#2563eb", values: trialRadarValues(tr)}], 204);
 
     let subBody = "";
-    if (state.subtab === "visual") subBody = renderVisualTab(tr, review);
+    if (state.subtab === "replay") subBody = renderReplayStudio(tr, review);
+    else if (state.subtab === "visual") subBody = renderVisualTab(tr, review);
     else if (state.subtab === "timeline") subBody = renderTimeline(tr, review);
     else if (state.subtab === "verifier") subBody = renderVerifier(tr, review);
     else if (state.subtab === "files") subBody = renderFiles(tr);
@@ -2523,7 +3641,8 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       <div class="card exec-card">
         <div style="min-width:0">
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-            <button class="sm ghost" data-action="toggle-rail">☰</button>
+            <button class="sm ghost" data-action="toggle-rail" title="Toggle sidebar">☰</button>
+            ${DATA.trials.length > 1 ? `<span class="rp-btn-group"><button class="sm" data-action="prev-trial" title="${esc(L.prev)} (P)">‹</button><button class="sm" data-action="next-trial" title="${esc(L.next)} (N)">›</button></span>` : ""}
             <h1 class="exec-title">${esc(tr.display_name)}</h1>
             ${outcomeBadge(tr)}${humanVerdictBadge(tr.id)}
           </div>
@@ -2550,6 +3669,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       </div>
 
       <div class="subtabs">
+        <button class="${state.subtab === "replay" ? "active" : ""}" data-action="subtab" data-val="replay">🎬 ${L.subReplay}</button>
         <button class="${state.subtab === "visual" ? "active" : ""}" data-action="subtab" data-val="visual">🎨 ${L.subVisual}</button>
         <button class="${state.subtab === "timeline" ? "active" : ""}" data-action="subtab" data-val="timeline">🧭 ${L.subTimeline} <span class="badge">${tr.shown_steps}</span></button>
         <button class="${state.subtab === "verifier" ? "active" : ""}" data-action="subtab" data-val="verifier">⚖️ ${L.subVerifier} ${tr.constraints.length ? `<span class="badge ${failedCnt ? "bad" : "ok"}">${tr.constraints.filter(c => c.status === "passed").length}/${tr.constraints.length}</span>` : ""}</button>
@@ -2560,7 +3680,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     </section>`;
 
     const moreUnrev = DATA.trials.some(x => x.id !== tr.id && !isReviewed(x.id));
-    const rightDock = `<aside class="sticky-col">
+    const rightDock = `<aside class="sticky-col right-dock-col">
       <div class="card dock-card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b style="font-size:14px">✍️ ${esc(L.dockTitle)}</b>
@@ -2596,7 +3716,10 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
       </div>
     </aside>`;
 
-    return `<main class="page"><div class="inspect-layout ${state.railCollapsed ? "rail-collapsed" : ""}">${leftRail}${center}${rightDock}</div></main>`;
+    const layoutCls = state.subtab === "replay"
+      ? (state.replayTheater ? "replay-theater" : (state.replayShowRail ? "" : "replay-wide"))
+      : (state.railCollapsed ? "rail-collapsed" : "");
+    return `<main class="page"><div class="inspect-layout ${layoutCls}">${leftRail}${center}${rightDock}</div></main>`;
   }
 
   function renderCompare(){
@@ -2790,6 +3913,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     root.innerHTML = renderTopbar() + main;
     renderModal();
     bindInputs();
+    if (state.tab === "inspect" && state.subtab === "replay") syncReplayFeedScroll();
   }
 
   function jumpToStep(sid){
@@ -2818,6 +3942,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
   function previewStep(sid){
     const tr = currentTrial();
     if (!tr) return;
+    if (state.subtab === "replay") { openStepInReplay(sid); return; }
     if (state.subtab !== "visual") { jumpToStep(sid); return; }
     state.previewStepId = sid;
     render();
@@ -2836,11 +3961,22 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     });
   }
 
+  function resetTrialViewState(){
+    stopReplay();
+    state.previewStepId = null;
+    state.replayIdx = 0;
+    state.replayView = "auto";
+    state.replayDiffFile = 0;
+    state.stepLimit = 120;
+    state.openPinEditor = null;
+    state.focusedStepId = null;
+  }
+
   function moveTrial(delta){
     if (!DATA.trials.length) return;
     const i = DATA.trials.findIndex(x => x.id === state.selectedId);
     state.selectedId = DATA.trials[(i + delta + DATA.trials.length) % DATA.trials.length].id;
-    state.previewStepId = null; state.stepLimit = 120; state.openPinEditor = null; state.focusedStepId = null;
+    resetTrialViewState();
     render(); window.scrollTo({top: 0});
   }
 
@@ -2849,7 +3985,7 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     for (let off = 1; off <= DATA.trials.length; off++) {
       const cand = DATA.trials[(i + off) % DATA.trials.length];
       if (!isReviewed(cand.id)) {
-        state.selectedId = cand.id; state.tab = "inspect"; state.previewStepId = null; state.stepLimit = 120; state.openPinEditor = null;
+        state.selectedId = cand.id; state.tab = "inspect"; resetTrialViewState();
         render(); window.scrollTo({top: 0}); return true;
       }
     }
@@ -2881,6 +4017,10 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     if (cmpA) cmpA.onchange = e => { state.cmpA = e.target.value; render(); };
     const cmpB = document.getElementById("cmp-b");
     if (cmpB) cmpB.onchange = e => { state.cmpB = e.target.value; render(); };
+    const rpScr = document.getElementById("rp-scrubber");
+    if (rpScr) rpScr.oninput = e => { stopReplay(); setReplayFrame(Number(e.target.value)); };
+    const rpSpd = document.getElementById("rp-speed");
+    if (rpSpd) rpSpd.onchange = e => { state.replaySpeed = Number(e.target.value) || 1; if (state.replayPlaying) startReplay(); else render(); };
     const dn = document.getElementById("dock-note");
     if (dn) dn.oninput = e => { const tr = currentTrial(); if (!tr) return; getReview(tr.id).note = e.target.value; getReview(tr.id).updated_at = new Date().toISOString(); persistReviews(); };
     const dr = document.getElementById("dock-reviewer");
@@ -2928,16 +4068,26 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     if (act === "open-pin" || act === "copy-tc" || act === "del-pin") e.stopPropagation();
     tipEl.classList.remove("show");
 
-    if (act === "tab") { state.tab = val; render(); window.scrollTo({top: 0}); }
+    if (act === "tab") { stopReplay(); state.tab = val; render(); window.scrollTo({top: 0}); }
     else if (act === "toggle-lang") { state.lang = state.lang === "zh" ? "en" : "zh"; render(); }
     else if (act === "toggle-theme") { state.dark = !state.dark; document.documentElement.classList.toggle("dark", state.dark); localStorage.setItem(THEME_KEY, state.dark ? "dark" : "light"); render(); }
     else if (act === "open-kbd") document.getElementById("kbd-modal").classList.add("open");
     else if (act === "close-kbd") document.getElementById("kbd-modal").classList.remove("open");
     else if (act === "dismiss-guide") { state.guideHidden = true; localStorage.setItem(GUIDE_KEY, "1"); render(); }
     else if (act === "ov-filter") { state.overviewFilter = val; render(); }
-    else if (act === "open-trial") { state.selectedId = btn.getAttribute("data-tid"); state.tab = "inspect"; state.previewStepId = null; state.stepLimit = 120; state.openPinEditor = null; render(); window.scrollTo({top: 0}); }
-    else if (act === "jump-constraint") jumpToConstraint(btn.getAttribute("data-tid"), btn.getAttribute("data-cid"));
-    else if (act === "jump-step") jumpToStep(Number(btn.getAttribute("data-sid")));
+    else if (act === "open-trial") { state.selectedId = btn.getAttribute("data-tid"); state.tab = "inspect"; resetTrialViewState(); render(); window.scrollTo({top: 0}); }
+    else if (act === "jump-constraint") { stopReplay(); jumpToConstraint(btn.getAttribute("data-tid"), btn.getAttribute("data-cid")); }
+    else if (act === "jump-step") { stopReplay(); jumpToStep(Number(btn.getAttribute("data-sid"))); }
+    else if (act === "replay-step") openStepInReplay(Number(btn.getAttribute("data-sid")));
+    else if (act === "rp-goto") { stopReplay(); setReplayFrame(Number(val)); }
+    else if (act === "rp-step") { stopReplay(); setReplayFrame(state.replayIdx + Number(val)); }
+    else if (act === "rp-toggle-play") { if (state.replayPlaying) { stopReplay(); render(); } else startReplay(); }
+    else if (act === "rp-filter") { stopReplay(); state.replayFilter = val; state.replayIdx = 0; state.replayView = "auto"; state.replayDiffFile = 0; render(); }
+    else if (act === "rp-view") { state.replayView = val; render(); }
+    else if (act === "rp-diff-mode") { state.replayDiffMode = val; render(); }
+    else if (act === "rp-diff-file") { state.replayDiffFile = Number(val) || 0; render(); }
+    else if (act === "rp-theater") { state.replayTheater = !state.replayTheater; render(); }
+    else if (act === "rp-pick-file") pickReplayFile(btn.getAttribute("data-path") || "");
     else if (act === "preview-step") previewStep(Number(btn.getAttribute("data-sid")));
     else if (act === "close-preview") { state.previewStepId = null; render(); }
     else if (act === "swim-axis") { state.swimAxis = val; render(); }
@@ -2946,8 +4096,8 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     else if (act === "prev-trial") moveTrial(-1);
     else if (act === "next-trial") moveTrial(1);
     else if (act === "next-unreviewed") moveNextUnreviewed();
-    else if (act === "toggle-rail") { state.railCollapsed = !state.railCollapsed; render(); }
-    else if (act === "subtab") { state.subtab = val; render(); }
+    else if (act === "toggle-rail") { if (state.subtab === "replay") { state.replayTheater = false; state.replayShowRail = !state.replayShowRail; } else { state.railCollapsed = !state.railCollapsed; } render(); }
+    else if (act === "subtab") { if (val !== "replay") stopReplay(); state.subtab = val; render(); }
     else if (act === "read-mode") { state.readMode = val; render(); }
     else if (act === "step-filter") { state.stepFilter = val; render(); }
     else if (act === "toggle-expand-all") { state.forceExpandOutputs = !state.forceExpandOutputs; state.expandedSteps = {}; state.expandedOutputs = {}; render(); }
@@ -3004,6 +4154,9 @@ kbd{font-family:var(--mono);font-size:12px;background:var(--well);border:1px sol
     if (e.key === "Escape") { document.getElementById("kbd-modal").classList.remove("open"); if (editing) e.target.blur(); return; }
     if (editing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "?") { e.preventDefault(); document.getElementById("kbd-modal").classList.toggle("open"); }
+    else if (e.key === " " && state.tab === "inspect" && state.subtab === "replay") { e.preventDefault(); if (state.replayPlaying) { stopReplay(); render(); } else startReplay(); }
+    else if (e.key === "ArrowRight" && state.tab === "inspect" && state.subtab === "replay") { e.preventDefault(); stopReplay(); setReplayFrame(state.replayIdx + 1); }
+    else if (e.key === "ArrowLeft" && state.tab === "inspect" && state.subtab === "replay") { e.preventDefault(); stopReplay(); setReplayFrame(state.replayIdx - 1); }
     else if (e.key === "/" && state.tab === "inspect" && state.subtab === "timeline") { e.preventDefault(); const el = document.getElementById("step-search"); if (el) el.focus(); }
     else if ((e.key === "n" || e.key === "N") && state.tab === "inspect") moveTrial(1);
     else if ((e.key === "p" || e.key === "P") && state.tab === "inspect") moveTrial(-1);

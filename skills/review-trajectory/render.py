@@ -445,7 +445,52 @@ def extract_file_ops(
     return ops
 
 
-def make_diff_block(fn_name: str, args: Any, patches: list[str]) -> str:
+HEREDOC_WRITE_RE = re.compile(
+    r"""(?:^|[;&\n]\s*)(?:cat\s+(?:(?P<op1>>>?)\s*['"]?(?P<p1>[^\s'"<|;&]+)['"]?\s*<<-?\s*['"]?(?P<m1>[A-Za-z_][A-Za-z0-9_]*)['"]?|<<-?\s*['"]?(?P<m2>[A-Za-z_][A-Za-z0-9_]*)['"]?\s*(?P<op2>>>?)\s*['"]?(?P<p2>[^\s'"<|;&]+)['"]?)|tee(?:\s+(?P<ta>-a))?\s+['"]?(?P<p3>[^\s'"<|;&-]+)['"]?\s*<<-?\s*['"]?(?P<m3>[A-Za-z_][A-Za-z0-9_]*)['"]?)[^\n]*\n""",
+    re.M,
+)
+
+
+def extract_heredoc_diffs(commands: list[str], cwd: str = "") -> str:
+    blocks: list[str] = []
+    for cmd in commands:
+        if "<<" not in cmd:
+            continue
+        pos = 0
+        while pos < len(cmd):
+            m = HEREDOC_WRITE_RE.search(cmd, pos)
+            if not m:
+                break
+            raw_path = m.group("p1") or m.group("p2") or m.group("p3") or ""
+            marker = m.group("m1") or m.group("m2") or m.group("m3") or ""
+            op = m.group("op1") or m.group("op2") or (">>" if m.group("ta") else ">")
+            if not raw_path or not marker or raw_path.startswith("/dev/"):
+                pos = m.end()
+                continue
+            end_m = re.search(rf"^[ \t]*{re.escape(marker)}[ \t]*$", cmd[m.end():], re.M)
+            if not end_m:
+                pos = m.end()
+                continue
+            body = cmd[m.end(): m.end() + end_m.start()]
+            pos = m.end() + end_m.end()
+            rel, _ = normalize_rel_path(raw_path, cwd)
+            hdr = f"*** Update File: {rel}" if op == ">>" else f"*** Add File: {rel}"
+            body_lines = body.splitlines()
+            if not body_lines:
+                continue
+            blocks.append("\n".join([hdr] + ["+" + ln for ln in body_lines]))
+    if not blocks:
+        return ""
+    return "*** Begin Patch\n" + "\n".join(blocks) + "\n*** End Patch"
+
+
+def make_diff_block(
+    fn_name: str,
+    args: Any,
+    patches: list[str],
+    commands: list[str] | None = None,
+    cwd: str = "",
+) -> str:
     if patches:
         return "\n\n".join(patches)
     if isinstance(args, dict):
@@ -464,6 +509,10 @@ def make_diff_block(fn_name: str, args: Any, patches: list[str]) -> str:
                 lines = content.splitlines()[:80]
                 suffix = [f"... ({len(content.splitlines()) - 80} more lines)"] if len(content.splitlines()) > 80 else []
                 return "\n".join([f"+++ b/{path_lbl}"] + ["+" + ln for ln in lines] + suffix)
+    if commands:
+        hd = extract_heredoc_diffs(commands, cwd)
+        if hd:
+            return hd
     return ""
 
 
@@ -624,7 +673,7 @@ def normalize_tool_call(
 
     decoded_out, exit_code, wall_sec = parse_observation_payload(raw_output)
     file_ops = extract_file_ops(fn_name, args, commands, patches, cwd)
-    diff_raw = make_diff_block(fn_name, args, patches)
+    diff_raw = make_diff_block(fn_name, args, patches, commands, cwd)
 
     red_input = redact_text(input_preview, redact)
     red_cmds = [redact_text(c, redact) for c in commands]

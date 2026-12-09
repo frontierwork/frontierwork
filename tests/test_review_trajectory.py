@@ -66,6 +66,13 @@ class ReviewTrajectoryTests(unittest.TestCase):
         self.assertEqual(ec, 2)
         self.assertAlmostEqual(wall, 1.25)
 
+        hd_cmd = "cat > /work/app/run.sh <<'EOF'\n#!/usr/bin/env bash\necho ok\nEOF\ncat <<EOF >> /work/app/notes.txt\nhi\nEOF"
+        hd_diff = render.make_diff_block("Bash", {"command": hd_cmd}, [], [hd_cmd], "/work")
+        self.assertIn("*** Add File: app/run.sh", hd_diff)
+        self.assertIn("+echo ok", hd_diff)
+        self.assertIn("*** Update File: app/notes.txt", hd_diff)
+        self.assertEqual(render.diff_line_counts(hd_diff), (3, 0))
+
     def test_atif_trial_pairing_and_signals(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
