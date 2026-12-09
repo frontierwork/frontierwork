@@ -77,15 +77,8 @@ def _fetch_file_strict(repo: str, path: str, ref: str, token: str, *, api_fn=Non
 
 
 def _new_task_ids(files: list[dict], task_ids: list[str], existing: set[str]) -> list[str]:
-    added_toml: set[str] = set()
-    for item in files:
-        filename = str(item.get("filename") or "")
-        status = str(item.get("status") or "")
-        match = pr_overview.TASK_PATH_RE.match(filename)
-        if match and filename == f"tasks/{match.group(1)}/task.toml" and status == "added":
-            added_toml.add(match.group(1))
-    picked = [tid for tid in task_ids if tid not in existing or tid in added_toml]
-    return picked or list(task_ids)
+    new_ids, _, _ = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+    return new_ids
 
 
 def _required_hf_paths(task_id: str, data_json: dict) -> tuple[bool, list[str], str]:

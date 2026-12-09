@@ -2046,5 +2046,258 @@ class StrictProposalParsingTest(unittest.TestCase):
         )
 
 
+class SiblingReadmissionLandTest(unittest.TestCase):
+    def test_split_new_and_sibling_tasks_rules(self):
+        files = [
+            {"filename": "images/linux/packages/slime-cua-runtime-0.3.0/package.toml", "status": "added"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/admission.json", "status": "modified"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/slime-cua-rl/task.toml", "status": "added"},
+            {"filename": "tasks/slime-cua-rl/data.json", "status": "added"},
+        ]
+        existing = {"ingolstadt-gtfs-peak"}
+        task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+        self.assertEqual(pr_kind, "new task")
+        self.assertEqual(task_ids, ["ingolstadt-gtfs-peak", "slime-cua-rl"])
+
+        new_ids, sib_ids, bad = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        self.assertEqual(new_ids, ["slime-cua-rl"])
+        self.assertEqual(sib_ids, ["ingolstadt-gtfs-peak"])
+        self.assertEqual(bad, {})
+
+        tampered = files + [{"filename": "tasks/ingolstadt-gtfs-peak/tests/checks.py", "status": "modified"}]
+        _, _, bad_tampered = pr_overview.split_new_and_sibling_tasks(tampered, task_ids, existing)
+        self.assertEqual(bad_tampered, {"ingolstadt-gtfs-peak": ["tests/checks.py"]})
+
+        removed = [
+            {"filename": "tasks/ingolstadt-gtfs-peak/admission.json", "status": "removed"},
+            {"filename": "tasks/slime-cua-rl/task.toml", "status": "added"},
+        ]
+        _, _, bad_removed = pr_overview.split_new_and_sibling_tasks(removed, task_ids, existing)
+        self.assertEqual(bad_removed, {"ingolstadt-gtfs-peak": ["admission.json"]})
+
+    def test_confirm_picks_new_task_id_over_alphabetically_earlier_sibling(self):
+        comments: list[str] = []
+        pr_files = [
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/zebra-new/task.toml", "status": "added"},
+            {"filename": "tasks/zebra-new/data.json", "status": "added"},
+        ]
+
+        def fake_api(path, token, method="GET", body=None):
+            if "/collaborators/" in path:
+                who = path.split("/collaborators/", 1)[1].split("/", 1)[0]
+                return 200, {"permission": "write" if who == "reviewer1" else "read"}
+            if method == "GET" and path.endswith("/pulls/7"):
+                return 200, {
+                    "number": 7,
+                    "state": "open",
+                    "draft": False,
+                    "user": {"login": "contributor1"},
+                    "head": {"sha": SHA_1},
+                    "body": "Proposal: #2\nPaired HF PR: `refs/pr/14`\n",
+                }
+            if method == "GET" and path.endswith("/issues/2"):
+                return 200, {
+                    "number": 2,
+                    "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}],
+                    "user": {"login": "contributor1"},
+                    "body": "",
+                }
+            if method == "GET" and path.endswith("/pulls/7/reviews?per_page=100"):
+                return 200, [{"user": {"login": "reviewer1"}, "state": "APPROVED"}]
+            if method == "GET" and "/check-runs" in path:
+                return 200, {
+                    "check_runs": [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    ]
+                }
+            if method == "GET" and path.endswith("/issues/7"):
+                return 200, {"labels": [{"name": "new task"}, {"name": "waiting on provider"}]}
+            if method == "POST" and path.endswith("/issues/7/comments"):
+                comments.append(body["body"])
+                return 201, {"id": 1001}
+            return 200, {}
+
+        event = {
+            "issue": {"number": 7, "pull_request": {"url": "https://api.github.com/repos/frontierwork/frontierwork/pulls/7"}},
+            "comment": {"id": 501, "user": {"login": "contributor1"}, "body": "/confirm"},
+        }
+        rc = pr_confirm.process_confirm_event(
+            "frontierwork/frontierwork",
+            event,
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=lambda r, n, t: pr_files,
+            existing_tasks_fn=lambda: {"alpha-existing"},
+            discord_webhook="",
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("`tasks/zebra-new`", comments[0])
+        self.assertNotIn("`tasks/alpha-existing`", comments[0])
+
+    def _run_sibling_land(self, *, files, existing, dry_run=False):
+        base_case = PrLandWorkflowTest()
+        h = base_case._make_land_harness(pr_kind="new task", release="candidate", has_data=True)
+        base_api = h["api_fn"]
+
+        def wrapped_api(path, token, method="GET", body=None):
+            if method == "GET" and "/pulls/18/files" in path:
+                return 200, files
+            return base_api(path, token, method=method, body=body)
+
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=dry_run,
+            hf_write_token="test-hf-write-token",
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            api_fn=wrapped_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=lambda: set(existing),
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=h["push_admitted_fn"],
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        return rc, h["state"]
+
+    def test_land_allows_valid_sibling_base_image_readmission(self):
+        files = [
+            {"filename": "images/linux/packages/demo-pkg-1.0/package.toml", "status": "added"},
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_dry, state_dry = self._run_sibling_land(files=files, existing={"alpha-existing"}, dry_run=True)
+        self.assertEqual(rc_dry, 0)
+        self.assertIn("sibling re-admissions: `tasks/alpha-existing`", state_dry["comments"][0])
+        self.assertIn("tasks/demo-task/task.toml", state_dry["comments"][0])
+
+        rc_live, state_live = self._run_sibling_land(files=files, existing={"alpha-existing"}, dry_run=False)
+        self.assertEqual(rc_live, 0)
+        self.assertEqual(state_live["merge_calls"][0]["sha"], SHA_2)
+        self.assertIn(("hf_merge_pr", 13), state_live["events"])
+
+    def test_land_blocks_disallowed_sibling_edits_and_two_new_tasks(self):
+        bad_sibling_files = [
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/tests/checks.py", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_bad, state_bad = self._run_sibling_land(files=bad_sibling_files, existing={"alpha-existing"})
+        self.assertEqual(rc_bad, 1)
+        self.assertEqual(state_bad["events"], [])
+        self.assertIn("may only touch `environment/Dockerfile` and `admission.json`", state_bad["comments"][0])
+        self.assertIn("`tests/checks.py`", state_bad["comments"][0])
+
+        bad_data_files = [
+            {"filename": "tasks/alpha-existing/data.json", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_data, state_data = self._run_sibling_land(files=bad_data_files, existing={"alpha-existing"})
+        self.assertEqual(rc_data, 1)
+        self.assertEqual(state_data["events"], [])
+        self.assertIn("`data.json`", state_data["comments"][0])
+
+        two_new_files = [
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/other-new/task.toml", "status": "added"},
+        ]
+        rc_two, state_two = self._run_sibling_land(files=two_new_files, existing=set())
+        self.assertEqual(rc_two, 1)
+        self.assertEqual(state_two["events"], [])
+        self.assertIn("must add exactly 1 new task (found 2)", state_two["comments"][0])
+
+    def test_overview_marks_sibling_row_and_verifies_sibling_against_hf_main(self):
+        md = pr_overview.render_overview_markdown(
+            pr_kind="new task",
+            head_sha=SHA_1,
+            proposal_status="✅ Approved proposal `#2` (`proposal:accepted`)",
+            task_rows=[
+                {
+                    "task_id": "slime-cua-rl",
+                    "is_sibling": False,
+                    "field": "rl",
+                    "origin": "research",
+                    "interface": "shell",
+                    "difficulty": "days",
+                    "release": "candidate",
+                    "packages": "`slime`",
+                    "constraints": "20",
+                    "admission": "✅ admitted",
+                    "data_status": "✅ Verified",
+                    "has_data_json": True,
+                },
+                {
+                    "task_id": "ingolstadt-gtfs-peak",
+                    "is_sibling": True,
+                    "field": "traffic",
+                    "origin": "research",
+                    "interface": "shell",
+                    "difficulty": "hours",
+                    "release": "admitted",
+                    "packages": "`sumo`",
+                    "constraints": "9",
+                    "admission": "✅ admitted",
+                    "data_status": "✅ Verified at `frontierwork/frontierwork-data` @ `main`",
+                    "has_data_json": True,
+                },
+            ],
+        )
+        self.assertIn("#### Task: `tasks/slime-cua-rl`\n", md)
+        self.assertIn("#### Task: `tasks/ingolstadt-gtfs-peak` *(sibling base-image re-admission)*\n", md)
+
+        seen_revs: list[str] = []
+
+        def fake_fetch(repo, path, ref, token, **kwargs):
+            if path.endswith("/data.json"):
+                return json.dumps(SAMPLE_DATA_JSON)
+            return None
+
+        def fake_verify(task_id, data_json, hf_repo, hf_rev, hf_token, **kwargs):
+            seen_revs.append(f"{task_id}@{hf_rev}")
+            return True, f"✅ Verified at `{hf_repo}` @ `{hf_rev}`", SAMPLE_MANIFEST
+
+        orig_fetch = pr_overview._fetch_file
+        orig_verify = pr_overview.verify_hf_manifest
+        try:
+            pr_overview._fetch_file = fake_fetch
+            pr_overview.verify_hf_manifest = fake_verify
+            sib_row = pr_overview._inspect_task(
+                "frontierwork/frontierwork",
+                "ingolstadt-gtfs-peak",
+                SHA_1,
+                "Paired HF PR: `refs/pr/14`",
+                "gh-tok",
+                "hf-tok",
+                is_sibling=True,
+            )
+            new_row = pr_overview._inspect_task(
+                "frontierwork/frontierwork",
+                "slime-cua-rl",
+                SHA_1,
+                "Paired HF PR: `refs/pr/14`",
+                "gh-tok",
+                "hf-tok",
+                is_sibling=False,
+            )
+        finally:
+            pr_overview._fetch_file = orig_fetch
+            pr_overview.verify_hf_manifest = orig_verify
+
+        self.assertTrue(sib_row["is_sibling"])
+        self.assertFalse(new_row["is_sibling"])
+        self.assertEqual(seen_revs, ["ingolstadt-gtfs-peak@main", "slime-cua-rl@refs/pr/14"])
+
+
 if __name__ == "__main__":
     unittest.main()
