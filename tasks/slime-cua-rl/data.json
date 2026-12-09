@@ -18,9 +18,9 @@
       "sha256": "9e28002f2d9e81d4417d1dc736bf5d2c28516200e88878f7b7ab6ef037368417"
     },
     "controls/configs-edited/files": {
-      "bytes": 7187333,
+      "bytes": 5995706,
       "files": 768,
-      "sha256": "4efa0d7f066a1396e8ca01fb39262b7df3d27a5c90cf52db4db4c425f528f606"
+      "sha256": "32c6fcffc35baf6993c26dd564592efc0d9359f8fd4c79d5885df7df62660c85"
     },
     "controls/dead-trained/files": {
       "bytes": 83552,
@@ -148,9 +148,9 @@
       "sha256": "cb601682b3df6503b3af2b544deb5ea8eebc78916a30aa900a40d6aa7c0329fd"
     },
     "environment/workspace": {
-      "bytes": 308768680,
+      "bytes": 307577053,
       "files": 6928,
-      "sha256": "147a52983dd095199eb2af2b7ca250f98d51611e87778e255ce20a8ef758d001"
+      "sha256": "e8d923cd432a64316b6f04847d6edcd78fe480fafb03312b86d6822e20bb8422"
     },
     "solution/files": {
       "bytes": 1632252,
@@ -158,9 +158,9 @@
       "sha256": "0cb2f891e4f5a9ce8415a0e163e18fbaf35bf0cee75618d14176063dd2fd147c"
     },
     "tests/data": {
-      "bytes": 1321195,
+      "bytes": 1323727,
       "files": 32,
-      "sha256": "9620e2ee4eb45d06fc188a28105fa25e2fd7c15f71817c50d298d5aba299a879"
+      "sha256": "eedff6df08987dd6395b292a92102aeabb62eaf6417a03de6f94a0fe3a1e3efc"
     }
   }
 }

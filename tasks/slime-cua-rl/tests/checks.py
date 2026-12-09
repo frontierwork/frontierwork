@@ -1141,7 +1141,7 @@ def action_history_matches(run, number, lease, text, before, include_probe=False
             if isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) and not isinstance(y, bool):
                 return events_of(f"pyautogui.{pointer_methods[name]}({int(round(x))}, {int(round(y))})")
             return None
-        if name == "scroll":
+        if name in ("scroll", "vscroll"):
             amount = kw_args.get("clicks", kw_args.get("pixels", kw_args.get("amount", pos_args[0] if pos_args else None)))
             if isinstance(amount, int) and not isinstance(amount, bool):
                 return events_of(f"pyautogui.scroll({amount})")
@@ -2035,8 +2035,11 @@ def evaluator_signature(source, aliases, hash_lookup=None, dir_lookup=None, file
     return ast.dump(tree)
 
 
+NON_RUNTIME_CONFIG_FIELDS = frozenset({"_reward_repair"})
+
+
 def config_semantic_digest(value, fields, aliases, hash_lookup=None, dir_lookup=None, file_cache=None):
-    projection = {key: value.get(key) for key in fields}
+    projection = {key: value.get(key) for key in fields if key not in NON_RUNTIME_CONFIG_FIELDS}
     projection = normalize_asset_paths(projection, aliases, hash_lookup, dir_lookup, file_cache)
     canonical = json.dumps(projection, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
     return "json:" + hashlib.sha256(canonical.encode()).hexdigest()
@@ -2137,10 +2140,11 @@ def tasks_sent(run, data_dir, hashes, manifest, semantics, partial=False, exerci
         task_id = item.get("id")
         frozen = semantics.get(task_id)
         need(frozen is not None, "curriculum config has unknown task id %r" % task_id)
-        missing_fields = [key for key in frozen["fields"] if key not in config]
+        required_fields = [key for key in frozen["fields"] if key not in NON_RUNTIME_CONFIG_FIELDS]
+        missing_fields = [key for key in required_fields if key not in config]
         need(not missing_fields,
              "curriculum task %s omits original config fields %s" % (task_id, missing_fields[:4]))
-        need(config_semantic_digest(config, frozen["fields"], aliases, hash_lookup, dir_lookup, file_cache) == frozen["config"],
+        need(config_semantic_digest(config, required_fields, aliases, hash_lookup, dir_lookup, file_cache) == frozen["config"],
              "curriculum task %s carries changed intent, setup or task metadata" % task_id)
         inventoried_configs += 1
     cache = {}
@@ -2164,9 +2168,10 @@ def tasks_sent(run, data_dir, hashes, manifest, semantics, partial=False, exerci
         need(isinstance(sent, dict), "task %s reached the desktop as %s, not a config object"
              % (row["task_id"], type(sent).__name__))
         sent = normalize_asset_paths(sent, aliases, hash_lookup, dir_lookup, file_cache)
-        missing_fields = [key for key in frozen["fields"] if key not in sent]
+        required_fields = [key for key in frozen["fields"] if key not in NON_RUNTIME_CONFIG_FIELDS]
+        missing_fields = [key for key in required_fields if key not in sent]
         need(not missing_fields, "task %s reached the desktop without config fields %s" % (row["task_id"], missing_fields[:4]))
-        need(config_semantic_digest(sent, frozen["fields"], aliases, hash_lookup, dir_lookup, file_cache) == frozen["config"],
+        need(config_semantic_digest(sent, required_fields, aliases, hash_lookup, dir_lookup, file_cache) == frozen["config"],
              "task %s reached the desktop with changed intent, setup or task metadata" % row["task_id"])
         actual = sent.get("evaluator")
         need(actual is not None, "task %s reached the desktop without an evaluator" % row["task_id"])
@@ -3344,7 +3349,7 @@ def batch_consumable(ctx):
 
 
 def lost_desktops(ctx):
-    return both(ctx, lambda run, source: dead(run), observe_run=observe, requires=("launch", "desktop_reset"))
+    return both(ctx, lambda run, source: dead(run), observe_run=observe, requires=("launch", "desktop_reset", "actor_batch"))
 
 
 def desktops_released(ctx):

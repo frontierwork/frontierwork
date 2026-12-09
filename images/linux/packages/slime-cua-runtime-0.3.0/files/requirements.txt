@@ -65,7 +65,7 @@ multidict==7.2.1
 multiprocess==0.70.19
 networkx==3.7
 numba==0.68.1
-numpy==2.5.5
+numpy==2.3.5
 omegaconf==2.4.0
 openai==3.57.0
 opencensus==0.11.4
@@ -135,9 +135,7 @@ tenacity==9.2.1
 tensorboard==2.21.0
 tensorboard-data-server==0.7.2
 tokenizers==0.22.2
-torch==2.9.1
 torch_memory_saver==0.0.10
-torchvision==0.24.1
 tqdm==4.70.1
 traitlets==5.16.1
 transformers==5.6.0

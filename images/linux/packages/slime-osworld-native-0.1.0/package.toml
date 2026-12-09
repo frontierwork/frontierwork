@@ -1,5 +1,5 @@
 description = "Offline OSWorld controller, native evaluators, English OCR and desktop media dependencies for the slime CUA runtime"
-platforms = ["linux/arm64"]
+platforms = ["linux/amd64", "linux/arm64"]
 provides = ["slime-playwright"]
 
 [[download]]

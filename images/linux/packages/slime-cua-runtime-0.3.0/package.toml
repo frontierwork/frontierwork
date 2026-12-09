@@ -1,5 +1,5 @@
 description = "Python environment of slime 0.3.0 for CUA RL work: pinned packages, Megatron-LM, Qwen3-VL tokenizer files and CPU dependencies for verification"
-platforms = ["linux/arm64"]
+platforms = ["linux/amd64", "linux/arm64"]
 provides = ["slime-python"]
 
 [[download]]

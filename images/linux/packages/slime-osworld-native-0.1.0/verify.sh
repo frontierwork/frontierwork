@@ -4,12 +4,15 @@ OMP_NUM_THREADS=1 slime-python - <<'PY'
 import ctypes
 import easyocr
 import numpy
+import torch
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
 from pydrive.drive import GoogleDrive
 from fastdtw import fastdtw
 from borb.pdf import PDF
 
+if 'qnnpack' in torch.backends.quantized.supported_engines:
+    torch.backends.quantized.engine = 'qnnpack'
 ctypes.CDLL('libchromaprint.so.1')
 with sync_playwright() as browser:
     assert browser.chromium.name == 'chromium'

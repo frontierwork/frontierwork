@@ -1,7 +1,9 @@
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends ffmpeg=7:6.1.1-3ubuntu5 libchromaprint1=1.5.1-5 libatomic1=14.2.0-4ubuntu2~24.04.1
-rm -rf /var/lib/apt/lists/*
+mkdir -p /tmp/apt-sources
+cp /etc/apt/sources.list.d/ubuntu.sources /tmp/apt-sources/
+apt-get -o Dir::Etc::sourcelist=- -o Dir::Etc::sourceparts=/tmp/apt-sources update
+apt-get -o Dir::Etc::sourcelist=- -o Dir::Etc::sourceparts=/tmp/apt-sources install -y --no-install-recommends ffmpeg=7:6.1.1-3ubuntu5 libchromaprint1=1.5.1-5 libatomic1=14.2.0-4ubuntu2~24.04.1
+rm -rf /tmp/apt-sources /var/lib/apt/lists/*
 python=/opt/slime-env/bin/python
 "$python" -m pip install --no-cache-dir --no-deps --no-build-isolation --require-hashes --disable-pip-version-check -i https://pypi.org/simple -r files/requirements.txt
 ln -s /opt/slime-env/bin/playwright /usr/local/bin/slime-playwright
