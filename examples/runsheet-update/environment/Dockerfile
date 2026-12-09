@@ -1,4 +1,4 @@
-FROM localhost/frontierwork/linux:24.04-9674ae663367
+FROM localhost/frontierwork/linux:24.04-3f1ab8dc0a11
 
 COPY entrypoint.sh setup.s[h] ready.s[h] /opt/fw-env/
 COPY workspace/ /root/Documents/runsheet/

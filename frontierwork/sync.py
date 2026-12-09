@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import image, spec
+from . import image, record, spec
 
 EXECUTABLE = ("test.sh", "solve.sh", "entrypoint.sh")
 CARD = "README.md"
@@ -87,12 +87,17 @@ def card(task_dir: Path) -> bytes:
     return (body.rstrip("\n") + "\n").encode("utf-8")
 
 
-def generated(task_dir: Path) -> dict:
+def _dockerfile_bytes(task_dir: Path, image_name: str) -> bytes:
     scaffold = spec.SCAFFOLD
     dockerfile = (scaffold / "environment" / "Dockerfile").read_text(encoding="utf-8")
     workdir = f"{spec.HOME}/{spec.load_task(task_dir).metadata.get('workdir', '')}"
+    return dockerfile.replace("__IMAGE__", image_name).replace("__WORKDIR__", workdir).encode("utf-8")
+
+
+def generated(task_dir: Path) -> dict:
+    scaffold = spec.SCAFFOLD
     found = {
-        "environment/Dockerfile": dockerfile.replace("__IMAGE__", image.name()).replace("__WORKDIR__", workdir).encode("utf-8"),
+        "environment/Dockerfile": _dockerfile_bytes(task_dir, image.for_task(task_dir)),
         "environment/.dockerignore": (scaffold / "environment" / ".dockerignore").read_bytes(),
         "tests/grade.py": (scaffold / "tests" / "grade.py").read_bytes(),
         "tests/test.sh": (scaffold / "tests" / "test.sh").read_bytes(),
@@ -104,18 +109,42 @@ def generated(task_dir: Path) -> dict:
     return found
 
 
+def _keep_legacy_dockerfile(task_dir: Path, actual: bytes) -> bool:
+    if not record.is_legacy_admitted(task_dir):
+        return False
+    return actual == _dockerfile_bytes(task_dir, image.dockerfile_image(task_dir))
+
+
 def stale(task_dir: Path) -> list:
     task_dir = Path(task_dir)
-    return [
-        rel for rel, content in generated(task_dir).items()
-        if not (task_dir / rel).is_file() or (task_dir / rel).read_bytes() != content
-    ]
+    found = []
+    for rel, content in generated(task_dir).items():
+        path = task_dir / rel
+        if not path.is_file():
+            found.append(rel)
+            continue
+        actual = path.read_bytes()
+        if actual == content:
+            continue
+        if rel == "environment/Dockerfile" and _keep_legacy_dockerfile(task_dir, actual):
+            continue
+        found.append(rel)
+    return found
 
 
-def sync(task_dir: Path) -> list:
+def sync(task_dir: Path, upgrade_legacy: bool = False) -> list:
     task_dir = Path(task_dir)
     wanted = generated(task_dir)
-    changed = stale(task_dir)
+    changed = []
+    for rel, content in wanted.items():
+        path = task_dir / rel
+        if path.is_file():
+            actual = path.read_bytes()
+            if actual == content:
+                continue
+            if not upgrade_legacy and rel == "environment/Dockerfile" and _keep_legacy_dockerfile(task_dir, actual):
+                continue
+        changed.append(rel)
     for rel in changed:
         path = task_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)

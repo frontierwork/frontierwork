@@ -1,17 +1,26 @@
 # The Linux image
 
-Every Linux task runs in one image. It holds what all tasks share and the
-programs any task uses; a task adds its working directory and nothing else.
-The image is not planned ahead: a program enters it when a task needs it.
+Every Linux task starts from one shared base image (`images/linux/Dockerfile`)
+plus only the packages the task declares in `[metadata].packages`; a task adds
+its working directory and nothing else. The shared base is published to GHCR as
+a multi-architecture image so contributors pull it instead of rebuilding Ubuntu,
+XFCE and Chromium from scratch, and adding a package for one task never
+invalidates unrelated tasks.
 
 ```bash
-python3 -m frontierwork image                 # build it for this machine
-python3 -m frontierwork image --name          # print its name
-python3 -m frontierwork image --dockerfile    # print the build file it is built from
+python3 -m frontierwork image --base                    # build the shared base image locally
+python3 -m frontierwork image --base --name             # print the GHCR base image name
+python3 -m frontierwork image --task tasks/<id>         # build the image for one task
+python3 -m frontierwork image --task tasks/<id> --name  # print the image name for one task
+python3 -m frontierwork image                           # build the all-packages image locally
+python3 -m frontierwork image --name                    # print the all-packages image name
+python3 -m frontierwork image --dockerfile              # print the combined build file
 ```
 
-`admit --docker` builds the image when it is missing. `harbor run` does not:
-build it first.
+`admit --docker` builds the task's image when it is missing (pulling the
+prebuilt `linux-base` image from GHCR automatically, or falling back to a local
+build if unavailable). `harbor run` does not: build the task image first with
+`python3 -m frontierwork image --task <task-dir>`.
 
 ## Layers
 
@@ -20,14 +29,15 @@ A task's environment is five layers. A lower layer is shared by more tasks.
 | Layer | What it holds | Where it is defined | Shared by |
 |---|---|---|---|
 | Platform | The operating system and CPU architecture | `FROM ubuntu:24.04@sha256:...` in `images/linux/Dockerfile` | Every Linux task |
-| Interface | What every task needs to be worked on and graded: a shell, Python, git, and the desktop a computer-use agent operates | The rest of `images/linux/Dockerfile` | Every Linux task |
-| Software | The programs the people used, each at a fixed version | One directory per program under `images/linux/packages/` | Every Linux task; a task names the ones it uses in `[metadata].packages` |
+| Interface | What every task needs to be worked on and graded: a shell, Python, git, and the desktop a computer-use agent operates | The rest of `images/linux/Dockerfile` (published by `.github/workflows/publish-linux-base.yml`) | Every Linux task |
+| Software | The programs the people used, each at a fixed version | One directory per program under `images/linux/packages/` | Only the tasks that name the package in `[metadata].packages` |
 | Task | The working directory as it stood | `environment/workspace/` | One task |
 | Run | The agent and its harness, the Harbor environment type, CPU and memory, network policy | `harbor run` options, `task.toml` and `images/agents.toml` | One run |
 
-The first three layers are the image. A task's `environment/Dockerfile` is
-generated: it names the image and copies the working directory. The run layer
-is never in an image.
+The first two layers form the prebuilt base image; adding the task's declared
+Software packages produces the task's base image. A task's
+`environment/Dockerfile` is generated: it names that image and copies the
+working directory. The run layer is never in an image.
 
 ## The agent
 
@@ -84,41 +94,44 @@ kept beside each file.
 
 ## The name
 
-The image is `localhost/frontierwork/linux:<ubuntu release>-<revision>`. The
-revision is a hash of the build file and of every file under `images/linux/`,
-so the name changes whenever the content does, and a task built on an older
-image is refused by `layout-generated` and `record-current`. The `localhost/`
-prefix keeps the name local: when the image has not been built, Docker fails at
-once instead of pulling an image of the same name from a public registry.
-
-Two builds of one revision install the same packages and still differ in file
-timestamps, so their digests differ. Naming the image by digest takes one built
-copy in a registry.
+The shared base image is
+`ghcr.io/frontierwork/linux-base:<ubuntu release>-<base revision>`, where the
+base revision hashes `images/linux/Dockerfile`. Each task's image is
+`localhost/frontierwork/linux:<ubuntu release>-<revision>`, where the revision
+hashes `images/linux/Dockerfile` plus only the directories under
+`images/linux/packages/` listed in the task's `[metadata].packages`. Changing a
+package therefore changes the image name only for tasks that declare that
+package, and a task built on an older image is refused by `layout-generated`
+and `record-current`. The `localhost/` prefix keeps task images local: when a
+task image has not been built, Docker fails at once instead of pulling an image
+of the same name from a public registry.
 
 ## What is pinned
 
 A tag such as `ubuntu:24.04` names a different image every few weeks, and
-`apt-get install` takes whatever version the archive holds that day. Four pins
-make a later build install the same programs.
+`apt-get install` takes whatever version the archive holds that day. The shared
+base image is pinned by its immutable GHCR tag published by
+`.github/workflows/publish-linux-base.yml`, and four rules keep local builds
+and package layers reproducible.
 
 | Pin | Written as | What it fixes | Rule |
 |---|---|---|---|
 | The Ubuntu image | `FROM ubuntu:24.04@sha256:...`, the digest of the multi-architecture index | The starting file system, for linux/amd64 and linux/arm64 alike | `image-from-digest` |
-| The archive instant | `ENV APT_SNAPSHOT=<YYYYMMDD>T<HHMMSS>Z`; the apt sources point at `snapshot.ubuntu.com/ubuntu/<instant>/` and, for Chromium, `snapshot.ppa.launchpadcontent.net/xtradeb/apps/ubuntu/<instant>/` | The version of every package apt installs, dependencies included, in the Dockerfile and in every package | `image-apt-snapshot` |
-| Each named package | `name=version` after `apt-get install`, `name==version` after `pip install` | The build stops when the archive and the listed version disagree | `image-apt-pinned`, `image-pip-pinned` |
+| Optional archive instant | `ARG APT_SNAPSHOT=` (empty by default); set `FW_APT_SNAPSHOT=<YYYYMMDD>T<HHMMSS>Z` to point Ubuntu apt sources at `snapshot.ubuntu.com` | Optional point-in-time archive rebuilds without hard-coupling every local build to snapshot server uptime | `image-apt-snapshot` |
+| Each task package | `name=version` after `apt-get install` in `images/linux/packages/`, `name==version` after `pip install` | The build stops when the archive and the listed version disagree | `image-apt-pinned`, `image-pip-pinned` |
 | Each downloaded file | `[[download]]` with `url` and `sha256` in a `package.toml` | The build stops when the file's checksum differs | `image-no-fetch`, `package-download` |
 
-The snapshot server speaks HTTPS only and the Ubuntu image holds no CA
-certificates. The first two apt calls therefore skip the TLS check to fetch
-`ca-certificates`; apt still verifies the archive signature on every index and
-package, and every later call checks TLS.
+When `python3 -m frontierwork image` builds a task image, it first checks for
+the matching `linux-base` image locally and then tries `docker pull` from GHCR.
+Set `FW_BASE_IMAGE=<image>` to supply a custom base image, or
+`FW_NO_BASE_CACHE=1` to force a fresh local build from `images/linux/Dockerfile`.
 
-A build on a network that reaches `snapshot.ubuntu.com` slowly can read the
-packages from a mirror instead: set `FW_APT_MIRROR` to the mirror's host, for
-example `FW_APT_MIRROR=mirrors.tuna.tsinghua.edu.cn python3 -m frontierwork image`.
-The build argument `APT_MIRROR` replaces the Ubuntu archive source only. The
-versions in the Dockerfile stay pinned, so a mirror that no longer holds one of
-them stops the build, and the image name does not change with the mirror.
+A local base build on a network that reaches Ubuntu's default archives slowly
+can read the packages from a mirror instead: set `FW_APT_MIRROR` to the
+mirror's host, for example
+`FW_APT_MIRROR=mirrors.tuna.tsinghua.edu.cn python3 -m frontierwork image --base`.
+`image-apt-mirror` ensures `ARG APT_MIRROR=` stays empty by default, and the
+image name does not change with the mirror.
 
 ## Adding a package
 
@@ -144,29 +157,28 @@ images/linux/packages/<name>-<version>/
 is a package that installs from apt.
 
 1. Write the directory. For an apt package, `apt-cache policy <package>` inside
-   the image prints the version the snapshot holds.
-2. `python3 -m frontierwork image` builds the image. The build runs
-   `install.sh`, looks for each command in `provides` and runs `verify.sh`; any
-   of them failing stops the build.
-3. `python3 -m frontierwork sync` writes the new image name into every task.
-4. `python3 -m frontierwork admit --docker tasks examples` replays every task
-   in the new image and rewrites each `admission.json`. A package that disturbs
-   another task's programs shows up here as a failed replay.
-5. Name the package in `[metadata].packages` of the task that needs it.
+   the base image prints the version the archive holds.
+2. Name the package in `[metadata].packages` of the task that needs it.
+3. `python3 -m frontierwork sync <task-dir>` writes the task's image name into
+   its `environment/Dockerfile`.
+4. `python3 -m frontierwork image --task <task-dir>` builds the task's image on
+   top of `linux-base`. The build runs `install.sh`, looks for each command in
+   `provides` and runs `verify.sh`; any of them failing stops the build.
+5. `python3 -m frontierwork admit --docker <task-dir>` replays the task in its
+   image and writes `admission.json`. Unrelated tasks do not declare the new
+   package and do not need to be re-admitted.
 
 A package no task names is refused by `repo-packages-used`: add a package in
 the change that adds the first task using it, and remove it with the last.
 
-To move to newer packages, set `APT_SNAPSHOT` to a later instant, build, and
-replace each version apt reports as not found with the one the new snapshot
-holds. Then follow steps 3 and 4.
-
 ## Why these choices
 
-**One image for all tasks.** The agent meets the same machine in every task,
-a task's environment is a list of package names and a directory, and one build
-serves every run. The cost is that a new package changes the image under every
-task; step 4 above pays it by replaying all of them.
+**Shared prebuilt base, per-task package layer.** Every task shares one common
+OS and desktop base (`linux-base`), published as a multi-architecture image on
+GHCR so contributors get byte-identical base layers in seconds. Layering only
+each task's declared `[metadata].packages` on top keeps package versions pinned
+and reusable across tasks while preventing a new task's dependency from forcing
+unrelated tasks to rebuild and re-admit.
 
 **Ubuntu 24.04 LTS.** It is the Linux release vendors of professional software
 list most often together with 22.04, it is supported until May 2029 where
