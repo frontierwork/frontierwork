@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Fails to decouple the isolated off control (copies neighbor Symbolic state like hard), violating the zero-coupling kernel invariant."
+fails = ["kernel-and-simplex-validity"]
