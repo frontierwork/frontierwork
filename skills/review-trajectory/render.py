@@ -467,6 +467,21 @@ def make_diff_block(fn_name: str, args: Any, patches: list[str]) -> str:
     return ""
 
 
+def diff_line_counts(diff_text: str) -> tuple[int, int]:
+    if not diff_text:
+        return 0, 0
+    added = 0
+    removed = 0
+    for ln in diff_text.splitlines():
+        if ln.startswith(("+++ ", "--- ", "*** ", "@@")):
+            continue
+        if ln.startswith("+"):
+            added += 1
+        elif ln.startswith("-"):
+            removed += 1
+    return added, removed
+
+
 def short_cmd(cmd: str, limit: int = 74) -> str:
     first = " ".join(cmd.strip().splitlines()[0].split()) if cmd.strip() else ""
     if len(first) <= limit:
@@ -619,6 +634,7 @@ def normalize_tool_call(
     clipped_in, in_trunc, in_total = truncate_text(red_input, max_output_chars)
     clipped_out, out_trunc, out_total = truncate_text(red_out, max_output_chars)
     clipped_diff, diff_trunc, _ = truncate_text(red_diff, max_output_chars)
+    d_add, d_del = diff_line_counts(red_diff)
 
     return {
         "id": call_id,
@@ -635,6 +651,8 @@ def normalize_tool_call(
         "file_ops": file_ops,
         "diff": clipped_diff,
         "diff_truncated": diff_trunc,
+        "lines_added": d_add,
+        "lines_removed": d_del,
     }
 
 
@@ -1742,7 +1760,8 @@ def build_chapters(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return chapters
 
 
-def aggregate_files(steps: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def aggregate_files(steps: list[dict[str, Any]], preserved_paths: set[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    preserved = preserved_paths or set()
     entries: dict[str, dict[str, Any]] = {}
     for st in steps:
         sid = st["step_id"]
@@ -1751,11 +1770,19 @@ def aggregate_files(steps: list[dict[str, Any]]) -> dict[str, list[dict[str, Any
                 path = op["path"]
                 rec = entries.setdefault(
                     path,
-                    {"path": path, "ops": set(), "outside": False, "steps": [], "diffs": []},
+                    {"path": path, "ops": set(), "outside": False, "created": False, "sensitive": False, "steps": [], "step_ops": {}, "diffs": []},
                 )
                 rec["ops"].add(op["op"])
                 if op.get("outside"):
                     rec["outside"] = True
+                if op.get("created"):
+                    rec["created"] = True
+                if path in preserved or TEST_TAMPER_RE.search(path):
+                    rec["sensitive"] = True
+                prev_op = rec["step_ops"].get(sid)
+                if prev_op != "delete":
+                    if op["op"] == "delete" or (op["op"] == "write" and prev_op != "write") or prev_op is None:
+                        rec["step_ops"][sid] = "create" if (op["op"] == "write" and op.get("created")) else op["op"]
                 if sid not in rec["steps"]:
                     rec["steps"].append(sid)
                 if tc.get("diff") and op["op"] in ("write", "delete") and len(rec["diffs"]) < 4:
@@ -1767,7 +1794,10 @@ def aggregate_files(steps: list[dict[str, Any]]) -> dict[str, list[dict[str, Any
             "path": rec["path"],
             "ops": sorted(rec["ops"]),
             "outside": rec["outside"],
+            "created": rec["created"],
+            "sensitive": rec["sensitive"],
             "steps": rec["steps"][:40],
+            "step_ops": {str(k): v for k, v in rec["step_ops"].items()},
             "diffs": rec["diffs"],
         }
         if rec["outside"]:
@@ -2089,6 +2119,8 @@ def build_trial_record(
             "kind": kind,
             "title_zh": t_zh,
             "title_en": t_en,
+            "lines_added": sum(int(tc.get("lines_added") or 0) for tc in s["tool_calls"]),
+            "lines_removed": sum(int(tc.get("lines_removed") or 0) for tc in s["tool_calls"]),
             "signals": [],
             "is_key": False,
         })
@@ -2116,7 +2148,9 @@ def build_trial_record(
         )
 
     chapters = build_chapters(enriched_steps)
-    files = aggregate_files(enriched_steps)
+    files = aggregate_files(enriched_steps, task_ctx.get("preserved") or set())
+    total_added = sum(int(s.get("lines_added") or 0) for s in enriched_steps)
+    total_removed = sum(int(s.get("lines_removed") or 0) for s in enriched_steps)
 
     final_claim = ""
     if last_agent_idx >= 0:
@@ -2191,6 +2225,8 @@ def build_trial_record(
         "total_steps": total_step_count,
         "shown_steps": len(enriched_steps),
         "steps_truncated": steps_truncated,
+        "lines_added": total_added,
+        "lines_removed": total_removed,
         "prompt_tokens": total_prompt,
         "completion_tokens": total_comp,
         "cached_tokens": total_cache,
