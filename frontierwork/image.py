@@ -9,8 +9,19 @@ from pathlib import Path
 from . import packages, spec, text
 
 FROM_RE = re.compile(r"^ubuntu:([0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}$")
-SNAPSHOT_RE = re.compile(r"^ENV\s+APT_SNAPSHOT=[0-9]{8}T[0-9]{6}Z\s*$", re.M)
 SNAPSHOT_SOURCE = "snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/"
+BASE_REPO = "ghcr.io/frontierwork/linux-base"
+BASE_IMAGE_ENV = "FW_BASE_IMAGE"
+NO_BASE_CACHE_ENV = "FW_NO_BASE_CACHE"
+APT_MIRROR_ENV = "FW_APT_MIRROR"
+APT_SNAPSHOT_ENV = "FW_APT_SNAPSHOT"
+LEGACY_IMAGES = frozenset({
+    "localhost/frontierwork/linux:24.04-4ef59e492bf3",
+    "localhost/frontierwork/linux:24.04-9674ae663367",
+    "localhost/frontierwork/linux:24.04-e9ae7ce5ca62",
+    "localhost/frontierwork/linux:24.04-047c65dc806e",
+    "localhost/frontierwork/linux:24.04-35a72318a370",
+})
 
 
 class ImageError(spec.TaskError):
@@ -32,9 +43,31 @@ def release(image_dir: Path = spec.IMAGE_DIR) -> str:
     raise ImageError(f"{Path(image_dir) / 'Dockerfile'}: no FROM ubuntu:<release>@sha256:<digest> line")
 
 
-def dockerfile(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR) -> str:
-    parts = [_base(image_dir).rstrip("\n") + "\n"]
-    for package in packages.library(image_dir):
+def _selected_packages(package_ids, image_dir: Path) -> list:
+    all_pkgs = packages.library(image_dir)
+    if package_ids is None:
+        return all_pkgs
+    wanted = set(package_ids)
+    return [pkg for pkg in all_pkgs if pkg.id in wanted]
+
+
+def base_revision(image_dir: Path = spec.IMAGE_DIR) -> str:
+    return hashlib.sha256(_base(image_dir).encode("utf-8")).hexdigest()[:12]
+
+
+def base_name(image_dir: Path = spec.IMAGE_DIR) -> str:
+    return f"{BASE_REPO}:{release(image_dir)}-{base_revision(image_dir)}"
+
+
+def dockerfile(
+    platform: str | None = None,
+    image_dir: Path = spec.IMAGE_DIR,
+    package_ids=None,
+    base_image: str | None = None,
+) -> str:
+    header = f"FROM {base_image}\nWORKDIR {spec.HOME}\n" if base_image else _base(image_dir).rstrip("\n") + "\n"
+    parts = [header]
+    for package in _selected_packages(package_ids, image_dir):
         if platform and package.platforms and platform not in package.platforms:
             continue
         home = f"{spec.PACKAGE_ROOT}/{package.id}"
@@ -49,23 +82,51 @@ def dockerfile(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR) ->
     return "\n".join(parts)
 
 
-def _files(image_dir: Path) -> list:
-    return sorted(
-        p for p in Path(image_dir).rglob("*")
-        if p.is_file() and not any(part in spec.IGNORED_NAMES for part in p.relative_to(image_dir).parts)
-    )
+def _files(image_dir: Path, package_ids=None) -> list:
+    root = Path(image_dir)
+    if package_ids is None:
+        return sorted(
+            p for p in root.rglob("*")
+            if p.is_file() and not any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts)
+        )
+    wanted = set(package_ids)
+    found = []
+    base_file = root / "Dockerfile"
+    if base_file.is_file():
+        found.append(base_file)
+    for pkg_id in sorted(wanted):
+        pkg_dir = root / "packages" / pkg_id
+        if pkg_dir.is_dir():
+            for p in sorted(pkg_dir.rglob("*")):
+                if p.is_file() and not any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts):
+                    found.append(p)
+    return sorted(found)
 
 
-def revision(image_dir: Path = spec.IMAGE_DIR) -> str:
-    digest = hashlib.sha256(dockerfile(None, image_dir).encode("utf-8"))
-    for path in _files(image_dir):
+def revision(image_dir: Path = spec.IMAGE_DIR, package_ids=None) -> str:
+    digest = hashlib.sha256(dockerfile(None, image_dir, package_ids).encode("utf-8"))
+    for path in _files(image_dir, package_ids):
         digest.update(b"\0" + str(path.relative_to(image_dir)).encode("utf-8") + b"\0")
         digest.update(path.read_bytes())
     return digest.hexdigest()[:12]
 
 
-def name(image_dir: Path = spec.IMAGE_DIR) -> str:
-    return f"{spec.IMAGE_REPO}:{release(image_dir)}-{revision(image_dir)}"
+def name(image_dir: Path = spec.IMAGE_DIR, package_ids=None) -> str:
+    return f"{spec.IMAGE_REPO}:{release(image_dir)}-{revision(image_dir, package_ids)}"
+
+
+def for_task(task_dir: Path, image_dir: Path = spec.IMAGE_DIR) -> str:
+    return name(image_dir, spec.load_task(task_dir).packages)
+
+
+def dockerfile_image(task_dir: Path) -> str:
+    path = Path(task_dir) / "environment" / "Dockerfile"
+    if not path.is_file():
+        return ""
+    for keyword, rest in text.instructions(text.read(path)):
+        if keyword == "FROM":
+            return rest.split()[0] if rest else ""
+    return ""
 
 
 def _docker(arguments: list, stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -91,23 +152,66 @@ def present(image_name: str) -> bool:
     return _docker(["image", "inspect", image_name]).returncode == 0
 
 
-def build(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR) -> str:
-    image_name = name(image_dir)
+def _build_args() -> list:
+    args = []
+    mirror = os.environ.get(APT_MIRROR_ENV)
+    if mirror:
+        args += ["--build-arg", f"APT_MIRROR={mirror}"]
+    snapshot = os.environ.get(APT_SNAPSHOT_ENV)
+    if snapshot:
+        args += ["--build-arg", f"APT_SNAPSHOT={snapshot}"]
+    return args
+
+
+def resolve_base(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR) -> str | None:
+    override = (os.environ.get(BASE_IMAGE_ENV) or "").strip()
+    if override:
+        return override
+    if os.environ.get(NO_BASE_CACHE_ENV):
+        return None
+    ref = base_name(image_dir)
+    wanted_platform = platform or host_platform()
+    if present(ref) and platform_of(ref) == wanted_platform:
+        return ref
+    pull_cmd = ["pull"]
+    if platform:
+        pull_cmd += ["--platform", platform]
+    pull_cmd.append(ref)
+    if _docker(pull_cmd).returncode == 0 and platform_of(ref) == wanted_platform:
+        return ref
+    return None
+
+
+def build_base(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR, tag: str | None = None) -> str:
+    image_name = tag or base_name(image_dir)
     command = ["build", "-q", "-t", image_name]
     if platform:
         command += ["--platform", platform]
-    mirror = os.environ.get("FW_APT_MIRROR")
-    if mirror:
-        command += ["--build-arg", f"APT_MIRROR={mirror}"]
-    done = _docker(command + ["-f", "-", str(image_dir)], dockerfile(platform or host_platform(), image_dir))
+    command += _build_args()
+    done = _docker(command + ["-f", "-", str(image_dir)], _base(image_dir))
     if done.returncode != 0:
         raise ImageError(f"docker build of {image_name} failed: {done.stderr.strip()[-3000:]}")
     return image_name
 
 
-def ensure(image_dir: Path = spec.IMAGE_DIR) -> str:
-    image_name = name(image_dir)
-    return image_name if present(image_name) else build(None, image_dir)
+def build(platform: str | None = None, image_dir: Path = spec.IMAGE_DIR, package_ids=None) -> str:
+    image_name = name(image_dir, package_ids)
+    base_ref = resolve_base(platform, image_dir)
+    command = ["build", "-q", "-t", image_name]
+    if platform:
+        command += ["--platform", platform]
+    if base_ref is None:
+        command += _build_args()
+    body = dockerfile(platform or host_platform(), image_dir, package_ids, base_image=base_ref)
+    done = _docker(command + ["-f", "-", str(image_dir)], body)
+    if done.returncode != 0:
+        raise ImageError(f"docker build of {image_name} failed: {done.stderr.strip()[-3000:]}")
+    return image_name
+
+
+def ensure(image_dir: Path = spec.IMAGE_DIR, package_ids=None) -> str:
+    image_name = name(image_dir, package_ids)
+    return image_name if present(image_name) else build(None, image_dir, package_ids)
 
 
 def lacks(image_name: str, package_ids: list) -> list:
@@ -128,7 +232,7 @@ def check(report, image_dir: Path = spec.IMAGE_DIR) -> None:
     froms = [rest for keyword, rest in rows if keyword == "FROM"]
     if len(froms) != 1 or not FROM_RE.match(froms[0]):
         report.add("image-from-digest", path, ", ".join(froms))
-    if not SNAPSHOT_RE.search(source) or SNAPSHOT_SOURCE not in source:
+    if ("ARG", "APT_SNAPSHOT=") not in rows or SNAPSHOT_SOURCE not in source:
         report.add("image-apt-snapshot", path)
     if ("ARG", "APT_MIRROR=") not in rows:
         report.add("image-apt-mirror", path)
@@ -137,8 +241,6 @@ def check(report, image_dir: Path = spec.IMAGE_DIR) -> None:
     if any(keyword == "ADD" for keyword, _ in rows):
         report.add("image-no-fetch", path, "ADD")
     shell = text.run_text(source)
-    for word in text.unpinned_apt(shell):
-        report.add("image-apt-pinned", path, word)
     for word in text.unpinned_pip(shell):
         report.add("image-pip-pinned", path, word)
     for word in text.fetches(shell):

@@ -42,7 +42,7 @@ def cmd_sync(args) -> int:
     if not args.paths:
         print(f"{sync_mod.WORKFLOW}: " + ("rewritten" if sync_mod.sync_workflow() else "up to date"))
     for task_dir in (spec.find_tasks(args.paths) if args.paths else spec.all_tasks()):
-        changed = sync_mod.sync(task_dir)
+        changed = sync_mod.sync(task_dir, upgrade_legacy=args.upgrade_image)
         print(f"{task_dir.name}: " + (", ".join(changed) if changed else "up to date"))
     return 0
 
@@ -89,7 +89,7 @@ def cmd_admit(args) -> int:
                 task_dir.name, [replay.finding("admit-replay-failed", task_dir.name, str(exc))]))
             continue
         if mode in spec.RECORD_MODES:
-            image_name = image.name()
+            image_name = image.for_task(task_dir)
             record.write(task_dir, record.build(task_dir, mode, image_name, _platform(image_name), result))
         reports.append(result)
     if args.json:
@@ -119,12 +119,23 @@ def cmd_export(args) -> int:
 
 
 def cmd_image(args) -> int:
+    if args.base and args.task:
+        raise image.ImageError("cannot combine --base and --task")
+    if args.base:
+        if args.name:
+            print(image.base_name())
+        elif args.dockerfile:
+            print((spec.IMAGE_DIR / "Dockerfile").read_text(encoding="utf-8"), end="")
+        else:
+            print(image.build_base(args.platform))
+        return 0
+    package_ids = spec.load_task(Path(args.task)).packages if args.task else None
     if args.name:
-        print(image.name())
+        print(image.name(package_ids=package_ids))
     elif args.dockerfile:
-        print(image.dockerfile(args.platform), end="")
+        print(image.dockerfile(args.platform, package_ids=package_ids), end="")
     else:
-        print(image.build(args.platform))
+        print(image.build(args.platform, package_ids=package_ids))
     return 0
 
 
@@ -212,6 +223,8 @@ def _new_arguments(p) -> None:
 
 def _sync_arguments(p) -> None:
     p.add_argument("paths", nargs="*", help="task directories (default: every task under tasks/ and examples/)")
+    p.add_argument("--upgrade-image", action="store_true",
+                   help="rewrite legacy task Dockerfiles to the current per-task image")
 
 
 def _task_arguments(p) -> None:
@@ -238,6 +251,8 @@ def _export_arguments(p) -> None:
 
 def _image_arguments(p) -> None:
     p.add_argument("--platform", help="Docker platform, e.g. linux/amd64 (default: this machine's)")
+    p.add_argument("--base", action="store_true", help="operate on the shared linux-base image without packages")
+    p.add_argument("--task", help="build or inspect the per-task image for this task directory")
     p.add_argument("--name", action="store_true", help="print the image name and exit")
     p.add_argument("--dockerfile", action="store_true", help="print the generated Dockerfile and exit")
 
