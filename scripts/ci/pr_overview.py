@@ -23,7 +23,17 @@ OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
 TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+SIBLING_READMIT_FILES = frozenset({"environment/Dockerfile", "admission.json"})
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/[^/\s]+/[^/\s]+/issues/|#)(\d+)\b")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+PROPOSAL_DECL_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Proposal(?:[ \t]+(?:issue|link|id|number))?(?:\*\*)?"
+    r"(?:[ \t]*\([^)\n]*\))?(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*`?"
+    r"(?:"
+    r"\[[^\]\n]*\]\(https://github\.com/([^/\s)]+/[^/\s)]+)/issues/(\d+)\)"
+    r"|(?:issue[ \t]+)?(?:https://github\.com/([^/\s`)\]]+/[^/\s`)\]]+)/issues/|#)(\d+)\b"
+    r")"
+)
 HF_PR_RE = re.compile(r"\b(refs/pr/(\d+))\b")
 HF_DISCUSSION_URL_RE = re.compile(r"https://huggingface\.co/datasets/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/discussions/(\d+)\b")
 HF_REPO_RE = re.compile(r"(?:--repo\s+|dataset[^:\n]*:\s*`?|https://huggingface\.co/datasets/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
@@ -102,50 +112,111 @@ def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) ->
     return sorted_tasks, "task fix", labels
 
 
-def evaluate_proposal_link(repo: str, pr_body: str, pr_kind: str, token: str) -> tuple[bool, str]:
-    cleaned = strip_markdown_blocks(pr_body or "")
+def split_new_and_sibling_tasks(
+    files: list[dict],
+    task_ids: list[str],
+    existing_tasks: set[str] | None,
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    added_toml: set[str] = set()
+    per_task_entries: dict[str, list[tuple[str, str]]] = {}
+    for item in files:
+        filename = str(item.get("filename") or "")
+        status = str(item.get("status") or "")
+        match = TASK_PATH_RE.match(filename)
+        if not match:
+            continue
+        tid = match.group(1)
+        rel = filename[len(f"tasks/{tid}/"):]
+        per_task_entries.setdefault(tid, []).append((rel, status))
+        if rel == "task.toml" and status == "added":
+            added_toml.add(tid)
+
+    if existing_tasks is None:
+        new_ids = [tid for tid in task_ids if tid in added_toml] if added_toml else list(task_ids)
+    else:
+        new_ids = [tid for tid in task_ids if tid not in existing_tasks or tid in added_toml]
+        if not new_ids:
+            new_ids = list(task_ids)
+
+    new_set = set(new_ids)
+    sibling_ids = [tid for tid in task_ids if tid not in new_set]
+    disallowed: dict[str, list[str]] = {}
+    for tid in sibling_ids:
+        bad = sorted({
+            rel
+            for rel, status in per_task_entries.get(tid, [])
+            if rel not in SIBLING_READMIT_FILES or status == "removed"
+        })
+        if bad:
+            disallowed[tid] = bad
+    return new_ids, sibling_ids, disallowed
+
+
+def extract_proposal_issue_numbers(pr_body: str, *, repo: str = "") -> list[int]:
+    cleaned = HTML_COMMENT_RE.sub("", strip_markdown_blocks(pr_body or ""))
     nums: list[int] = []
-    for match in ISSUE_REF_RE.finditer(cleaned):
-        num = int(match.group(1))
+    expected_repo = repo.strip().lower()
+    for match in PROPOSAL_DECL_RE.finditer(cleaned):
+        url_repo = (match.group(1) or match.group(3) or "").strip().lower()
+        raw_num = match.group(2) or match.group(4)
+        if not raw_num:
+            continue
+        if url_repo and expected_repo and url_repo != expected_repo:
+            continue
+        num = int(raw_num)
         if num not in nums:
             nums.append(num)
-    if not nums:
-        if pr_kind == "new task":
+    return nums
+
+
+def evaluate_proposal_link(
+    repo: str,
+    pr_body: str,
+    pr_kind: str,
+    token: str,
+    *,
+    api_fn=None,
+) -> tuple[bool, str]:
+    call = api_fn or gh_api
+    if pr_kind == "new task":
+        nums = extract_proposal_issue_numbers(pr_body, repo=repo)
+        if not nums:
             return False, "❌ Blocked: missing `Proposal: #<issue>` reference in PR description"
+        approved: list[int] = []
+        for num in nums[:8]:
+            code, issue = call(f"repos/{repo}/issues/{num}", token)
+            if code != 200 or not isinstance(issue, dict) or issue.get("pull_request"):
+                return False, f"❌ Blocked: declared proposal `#{num}` is not an approved `task-proposal` (`proposal:accepted`)"
+            labels = {str(lbl.get("name", "")).lower() for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
+            if "proposal:closed" in labels:
+                return False, f"❌ Blocked: linked proposal `#{num}` is closed (`proposal:closed`)"
+            if "proposal:accepted" not in labels:
+                if "task-proposal" in labels:
+                    return False, f"❌ Blocked: linked proposal `#{num}` is not labeled `proposal:accepted` yet"
+                return False, f"❌ Blocked: declared issue `#{num}` is not an approved `task-proposal` (`proposal:accepted`)"
+            approved.append(num)
+        return True, f"✅ Approved proposal `#{approved[0]}` (`proposal:accepted`)"
+
+    nums = extract_proposal_issue_numbers(pr_body, repo=repo)
+    if not nums:
+        cleaned = HTML_COMMENT_RE.sub("", strip_markdown_blocks(pr_body or ""))
+        for match in ISSUE_REF_RE.finditer(cleaned):
+            num = int(match.group(1))
+            if num not in nums:
+                nums.append(num)
+    if not nums:
         return True, "— (not required for non-task PR)"
-    closed_candidate = 0
-    pending_candidate = 0
     for num in nums[:8]:
-        code, issue = gh_api(f"repos/{repo}/issues/{num}", token)
+        code, issue = call(f"repos/{repo}/issues/{num}", token)
         if code != 200 or not isinstance(issue, dict) or issue.get("pull_request"):
             continue
-        labels = {str(lbl.get("name", "")).lower() for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
-        if pr_kind == "new task":
-            if "proposal:accepted" in labels and "proposal:closed" not in labels:
-                return True, f"✅ Approved proposal `#{num}` (`proposal:accepted`)"
-            if "proposal:closed" in labels and not closed_candidate:
-                closed_candidate = num
-            elif "task-proposal" in labels and not pending_candidate:
-                pending_candidate = num
-        else:
-            return True, f"✅ Linked issue `#{num}`"
-    if pr_kind == "new task":
-        if pending_candidate:
-            return False, f"❌ Blocked: linked proposal `#{pending_candidate}` is not labeled `proposal:accepted` yet"
-        if closed_candidate:
-            return False, f"❌ Blocked: linked proposal `#{closed_candidate}` is closed (`proposal:closed`)"
-        return False, "❌ Blocked: referenced issue(s) are not an approved `task-proposal` (`proposal:accepted`)"
+        return True, f"✅ Linked issue `#{num}`"
     return True, "—"
 
 
 def find_linked_proposal(repo: str, pr_body: str, token: str, *, api_fn=None) -> dict | None:
     call = api_fn or gh_api
-    cleaned = strip_markdown_blocks(pr_body or "")
-    nums: list[int] = []
-    for match in ISSUE_REF_RE.finditer(cleaned):
-        num = int(match.group(1))
-        if num not in nums:
-            nums.append(num)
+    nums = extract_proposal_issue_numbers(pr_body, repo=repo)
     fallback: dict | None = None
     for num in nums[:8]:
         code, issue = call(f"repos/{repo}/issues/{num}", token)
@@ -220,6 +291,9 @@ def verify_hf_manifest(
     open_fn = opener if opener is not None else urllib.request.urlopen
     try:
         with open_fn(req, timeout=20) as resp:
+            status = getattr(resp, "status", 200)
+            if status != 200:
+                return False, f"⚠️ Unexpected HTTP {status} from `{hf_repo}` @ `{hf_rev}`", None
             remote = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403) and not hf_token:
@@ -311,8 +385,11 @@ def render_overview_markdown(
         return "\n".join(lines) + "\n"
 
     for row in task_rows:
+        heading = f"#### Task: `tasks/{row['task_id']}`"
+        if row.get("is_sibling"):
+            heading += " *(sibling base-image re-admission)*"
         lines.extend([
-            f"#### Task: `tasks/{row['task_id']}`",
+            heading,
             "",
             "| Field | Value |",
             "|---|---|",
@@ -332,9 +409,19 @@ def render_overview_markdown(
     return "\n".join(lines).strip() + "\n"
 
 
-def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token: str, hf_token: str) -> dict:
+def _inspect_task(
+    repo: str,
+    task_id: str,
+    head_sha: str,
+    pr_body: str,
+    gh_token: str,
+    hf_token: str,
+    *,
+    is_sibling: bool = False,
+) -> dict:
     row = {
         "task_id": task_id,
+        "is_sibling": is_sibling,
         "field": "—",
         "origin": "—",
         "interface": "—",
@@ -392,7 +479,10 @@ def _inspect_task(repo: str, task_id: str, head_sha: str, pr_body: str, gh_token
             dobj = json.loads(data_text)
             parts = dobj.get("parts") or {}
             total_mb = sum(p.get("bytes", 0) for p in parts.values()) / (1024 * 1024)
-            remote_msg = check_hf_manifest(task_id, dobj, pr_body, hf_token)
+            if is_sibling:
+                _, remote_msg, _ = verify_hf_manifest(task_id, dobj, DEFAULT_HF_REPO, "main", hf_token)
+            else:
+                remote_msg = check_hf_manifest(task_id, dobj, pr_body, hf_token)
             row["data_status"] = f"{len(parts)} parts ({total_mb:.1f} MiB unpacked) · {remote_msg}"
         except Exception:
             row["data_status"] = "⚠️ `data.json` parse error"
@@ -442,7 +532,17 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
                 action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})
             ):
                 _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
-    task_rows = [_inspect_task(repo, tid, head_sha, pr_body, token, hf_token) for tid in task_ids[:5]]
+    if pr_kind == "new task":
+        new_task_ids, sibling_task_ids, _ = split_new_and_sibling_tasks(files, task_ids, existing)
+        ordered_ids = new_task_ids + sibling_task_ids
+        sibling_set = set(sibling_task_ids)
+    else:
+        ordered_ids = task_ids
+        sibling_set = set()
+    task_rows = [
+        _inspect_task(repo, tid, head_sha, pr_body, token, hf_token, is_sibling=(tid in sibling_set))
+        for tid in ordered_ids[:5]
+    ]
     body = render_overview_markdown(
         pr_kind=pr_kind,
         head_sha=head_sha,

@@ -14,7 +14,7 @@ Review slash commands (`/review`, `/approve`, `/decline`, `/assign`, `/unassign`
 | **Domain & Technical Reviewers** | `@frontierwork/reviewers` (`Write` on `frontierwork/frontierwork`) | Run `/review`, `/approve`, `/decline` on Proposal Issues; run `/review` and delegated `/confirm --by <provider_name>` on Task PRs; submit formal GitHub reviews (auto-updating `waiting on author`, `waiting on provider`, or `ready` labels). Branch protection on `main` prevents direct pushes or unapproved merges. |
 | **Task Providers / Contributors** | PR author or linked Proposal author (`Triage` / `Read` / public GitHub user) | Give feedback via standard Issue/PR comments and run `/confirm` on their own reviewer-approved PR to record final desensitization/license sign-off and move the PR from `waiting on provider` to `ready`. |
 
-> **Scaling the reviewer pool:** To onboard a new reviewer, add their GitHub account to `@frontierwork/reviewers` (`Write` access) while keeping branch protection / rulesets enabled on `main` (require PR + green `check` + maintainer approval). No workflow edits or secrets sharing are needed.
+> **Scaling the reviewer pool:** To onboard a new reviewer, add their GitHub account to `@frontierwork/reviewers` (`Write` access) while keeping branch protection / rulesets enabled on `main` (require PR + green `check`, `proposal-gate`, `land-gate` + maintainer approval). No workflow edits or secrets sharing are needed.
 
 ## 2. Stage 1: Reviewing Task Proposals (`task-proposal` Issues)
 
@@ -56,7 +56,8 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
    - When `data.json` is present, confirm remote Hugging Face `manifest.json` SHA-256 parity on `frontierwork/frontierwork-data` (PR `refs/pr/<N>` or contributor staging repo).
 2. **Confirm required CI checks are green (`check.yml` & `proposal-gate.yml`)**:
    - `check` verifies all 79+ static rules (`frontierwork check`), schema validation, secret scanning, and unit tests.
-   - `proposal-gate` enforces that every `new task` PR (regardless of author role) links an approved `proposal:accepted` Proposal Issue; `tooling/ci` and `task fix` PRs pass without a proposal.
+   - `proposal-gate` enforces that every `new task` PR (regardless of author role) declares an approved `proposal:accepted` Proposal Issue on an explicit `Proposal:` / `Proposal issue:` line; `tooling/ci` and `task fix` PRs pass without a proposal.
+   - `land-gate` (`land-gate.yml`, required in `Protect main`) stays red on `new task` PRs during review to block accidental raw merges until `/land` merges HF data onto `main` and flips `[metadata].release = "admitted"` (`tooling/ci` and `task fix` PRs pass immediately).
 3. **Assign reviewers & run automated implementation rubric review**:
    - Comment `/assign @reviewer1 @reviewer2` (or `/assign domain @alice` / `/assign technical @bob`) to verify eligibility, add GitHub Assignees, and send formal GitHub Review Requests (`/unassign @user` removes them).
    - Comment `/review` on the PR to run Harbor rubric checks (`pr-rubric-review.yml`) against [`rubrics/task-implementation.toml`](rubrics/task-implementation.toml) and [`rubrics/check-prompt.txt`](rubrics/check-prompt.txt).

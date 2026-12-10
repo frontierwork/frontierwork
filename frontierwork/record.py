@@ -71,6 +71,20 @@ def load(task_dir: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def is_legacy_admitted(task_dir: Path) -> bool:
+    from_img = image.dockerfile_image(task_dir)
+    if from_img not in image.LEGACY_IMAGES:
+        return False
+    data = load(task_dir)
+    return (
+        data is not None
+        and data.get("format") == spec.RECORD_FORMAT
+        and data.get("admitted") is True
+        and data.get("image") == from_img
+        and data.get("content_sha256") == content_hash(task_dir)
+    )
+
+
 def _recorded(task: spec.Task, data: dict):
     by_name = {row["run"]: row for row in data["runs"]}
 
@@ -119,8 +133,15 @@ def check(report, task_dir: Path, image_name: str | None = None) -> None:
         return
     if data.get("content_sha256") != content_hash(task_dir):
         report.add("record-current", path, "the task files changed after the replay")
-    if data.get("image") != (image_name or image.name()):
-        report.add("record-current", path, f"the replay used {data.get('image')}")
+    expected = image_name or image.for_task(task_dir)
+    recorded_image = data.get("image")
+    image_ok = recorded_image == expected or (
+        recorded_image in image.LEGACY_IMAGES
+        and recorded_image == image.dockerfile_image(task_dir)
+        and data.get("admitted") is True
+    )
+    if not image_ok:
+        report.add("record-current", path, f"the replay used {recorded_image}")
     if data.get("admitted") is not True:
         report.add("record-admitted", path, "the replay was not admitted")
     elif data.get("mode") not in spec.RECORD_MODES:

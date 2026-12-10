@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -26,6 +27,7 @@ def _load_ci(name: str):
 
 common = _load_ci("common")
 discord_notify = _load_ci("discord_notify")
+land_gate = _load_ci("land_gate")
 pr_confirm = _load_ci("pr_confirm")
 pr_land = _load_ci("pr_land")
 pr_overview = _load_ci("pr_overview")
@@ -482,6 +484,7 @@ class ProviderConfirmTest(unittest.TestCase):
             else [
                 {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
                 {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                {"id": 3, "name": "land-gate", "status": "completed", "conclusion": "failure"},
             ]
         )
         prop_obj = (
@@ -753,6 +756,11 @@ class PrLandWorkflowTest(unittest.TestCase):
                 "html_url": "https://github.com/frontierwork/frontierwork/pull/18#issuecomment-700",
             })
         rev_list = reviews if reviews is not None else [{"user": {"login": "reviewer1"}, "state": "APPROVED"}]
+        sha1_land_conclusion = (
+            "success"
+            if (pr_kind != "new task" or (release == "admitted" and (not has_data or hf_already_on_main)))
+            else "failure"
+        )
         runs_map = (
             check_runs_by_sha
             if check_runs_by_sha is not None
@@ -760,10 +768,12 @@ class PrLandWorkflowTest(unittest.TestCase):
                 SHA_1: [
                     {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
                     {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    {"id": 5, "name": "land-gate", "status": "completed", "conclusion": sha1_land_conclusion},
                 ],
                 SHA_2: [
                     {"id": 3, "name": "check", "status": "completed", "conclusion": "success"},
                     {"id": 4, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    {"id": 6, "name": "land-gate", "status": "completed", "conclusion": "success"},
                 ],
             }
         )
@@ -1392,6 +1402,901 @@ class PrLandWorkflowTest(unittest.TestCase):
         comment_tokens = [t for m, p, t in seen_tokens if m == "POST" and p.endswith("/issues/18/comments")]
         self.assertEqual(merge_tokens, [land_tok])
         self.assertEqual(comment_tokens, [land_tok])
+
+    def test_preflight_ignores_red_land_gate_while_post_push_waits_for_land_gate(self):
+        h_fail = self._make_land_harness(
+            check_runs_by_sha={
+                SHA_1: [
+                    {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                    {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    {"id": 3, "name": "land-gate", "status": "completed", "conclusion": "failure"},
+                ],
+                SHA_2: [
+                    {"id": 4, "name": "check", "status": "completed", "conclusion": "success"},
+                    {"id": 5, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    {"id": 6, "name": "land-gate", "status": "completed", "conclusion": "failure"},
+                ],
+            }
+        )
+        plan = pr_land.run_preflight(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=True,
+            hf_write_token="test-hf-write-token",
+            api_fn=h_fail["api_fn"],
+            hf_opener=h_fail["hf_opener"],
+            existing_tasks_fn=h_fail["existing_tasks_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(plan["ok"])
+        check_labels = [name for _, name, _ in plan["items"]]
+        self.assertIn("Required check `check`", check_labels)
+        self.assertIn("Required check `Proposal Gate`", check_labels)
+        self.assertNotIn("Required check `Land Gate`", check_labels)
+
+        rc_fail = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=h_fail["api_fn"],
+            hf_opener=h_fail["hf_opener"],
+            existing_tasks_fn=h_fail["existing_tasks_fn"],
+            publish_meta_fn=h_fail["publish_meta_fn"],
+            push_admitted_fn=h_fail["push_admitted_fn"],
+            discord_post_fn=h_fail["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_fail, 1)
+        self.assertEqual(h_fail["state"]["merge_calls"], [])
+        self.assertIn("`Land Gate`=failure", h_fail["state"]["comments"][0])
+
+        polls = [0]
+
+        def polling_api(path, token, **kw):
+            polls[0] += 1
+            if polls[0] == 1:
+                return 200, {
+                    "check_runs": [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                        {"id": 3, "name": "land-gate", "status": "in_progress", "conclusion": None},
+                    ]
+                }
+            return 200, {
+                "check_runs": [
+                    {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                    {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    {"id": 3, "name": "land-gate", "status": "completed", "conclusion": "success"},
+                ]
+            }
+
+        clock = [0.0]
+        ok_wait, msg_wait = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_2,
+            "test-gh-token",
+            api_fn=polling_api,
+            sleep_fn=lambda dt: clock.__setitem__(0, clock[0] + dt),
+            time_fn=lambda: clock[0],
+        )
+        self.assertTrue(ok_wait)
+        self.assertEqual(polls[0], 2)
+        self.assertIn("`Land Gate`", msg_wait)
+
+        for non_task_kind in ("tooling/ci", "task fix"):
+            h_non_task = self._make_land_harness(
+                pr_kind=non_task_kind,
+                has_data=False,
+                confirm_sha=None,
+                check_runs_by_sha={
+                    SHA_1: [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                        {"id": 3, "name": "land-gate", "status": "completed", "conclusion": "failure"},
+                    ],
+                },
+            )
+            nt_plan = pr_land.run_preflight(
+                "frontierwork/frontierwork",
+                18,
+                "maint1",
+                "test-gh-token",
+                dry_run=True,
+                api_fn=h_non_task["api_fn"],
+                hf_opener=h_non_task["hf_opener"],
+                existing_tasks_fn=h_non_task["existing_tasks_fn"],
+                sleep_fn=lambda _: None,
+            )
+            self.assertFalse(nt_plan["ok"])
+            self.assertIn("Required check `Land Gate`", [name for _, name, _ in nt_plan["items"]])
+
+    def test_already_admitted_with_unmerged_hf_reruns_stale_land_gate_and_merges(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "pr-land.yml").read_text(encoding="utf-8")
+        self.assertIn("actions: write", wf_text)
+
+        h = self._make_land_harness(hf_already_on_main=False, release="admitted")
+        dry_plan = pr_land.run_preflight(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=True,
+            hf_write_token="test-hf-write-token",
+            api_fn=h["api_fn"],
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(dry_plan["ok"])
+        dry_md = pr_land.render_preflight_report(dry_plan, pr_number=18, actor="maint1", dry_run=True)
+        self.assertIn("re-trigger and wait for `Land Gate`", dry_md)
+
+        land_tok = "land-bot-pat-token-val"
+        checks_tok = "native-gh-checks-token-val"
+        rerun_calls: list[tuple[str, str, str]] = []
+        post_rerun_polls = [0]
+        rerun_triggered = [False]
+        clock = [0.0]
+
+        def rerun_api(path, tok, method="GET", body=None):
+            if "/actions/workflows/land-gate.yml/runs" in path:
+                rerun_calls.append((method, path, tok))
+                return 200, {"workflow_runs": [{"id": 9001, "status": "completed", "conclusion": "failure"}]}
+            if method == "POST" and path.endswith("/actions/runs/9001/rerun"):
+                rerun_calls.append((method, path, tok))
+                rerun_triggered[0] = True
+                return 201, {}
+            if "/check-runs" in path and rerun_triggered[0]:
+                post_rerun_polls[0] += 1
+                if post_rerun_polls[0] == 1:
+                    return 200, {
+                        "check_runs": [
+                            {"id": 1, "name": "check", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+                            {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+                            {"id": 5, "name": "land-gate", "status": "completed", "conclusion": "failure", "check_suite": {"id": 300}},
+                        ]
+                    }
+                if post_rerun_polls[0] == 2:
+                    return 200, {
+                        "check_runs": [
+                            {"id": 1, "name": "check", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+                            {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+                            {"id": 5, "name": "land-gate", "status": "completed", "conclusion": "failure", "check_suite": {"id": 300}},
+                            {"id": 7, "name": "land-gate", "status": "in_progress", "conclusion": None, "check_suite": {"id": 300}},
+                        ]
+                    }
+                return 200, {
+                    "check_runs": [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+                        {"id": 5, "name": "land-gate", "status": "completed", "conclusion": "failure", "check_suite": {"id": 300}},
+                        {"id": 7, "name": "land-gate", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}},
+                    ]
+                }
+            return h["api_fn"](path, tok, method=method, body=body)
+
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            land_tok,
+            checks_token=checks_tok,
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=rerun_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=h["push_admitted_fn"],
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda dt: clock.__setitem__(0, clock[0] + dt),
+            time_fn=lambda: clock[0],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rerun_calls), 2)
+        self.assertTrue(all(tok == checks_tok for _, _, tok in rerun_calls))
+        self.assertEqual(post_rerun_polls[0], 3)
+        self.assertEqual(h["state"]["merge_calls"][0]["sha"], SHA_1)
+        self.assertIn("Re-triggered `Land Gate` workflow run `9001`", h["state"]["comments"][0])
+
+        h_err = self._make_land_harness(hf_already_on_main=False, release="admitted")
+
+        def rerun_denied_api(path, tok, method="GET", body=None):
+            if "/actions/workflows/land-gate.yml/runs" in path:
+                return 200, {"workflow_runs": [{"id": 9001, "status": "completed", "conclusion": "failure"}]}
+            if method == "POST" and path.endswith("/actions/runs/9001/rerun"):
+                return 403, {"message": "Resource not accessible"}
+            return h_err["api_fn"](path, tok, method=method, body=body)
+
+        rc_denied = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            land_tok,
+            checks_token=checks_tok,
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=rerun_denied_api,
+            hf_opener=h_err["hf_opener"],
+            existing_tasks_fn=h_err["existing_tasks_fn"],
+            publish_meta_fn=h_err["publish_meta_fn"],
+            push_admitted_fn=h_err["push_admitted_fn"],
+            discord_post_fn=h_err["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_denied, 1)
+        self.assertEqual(h_err["state"]["merge_calls"], [])
+        self.assertIn("Manually re-run the `Land Gate` workflow", h_err["state"]["comments"][0])
+
+        grace_clock = [0.0]
+        ok_expired, msg_expired = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_1,
+            checks_tok,
+            api_fn=lambda p, t, **kw: (
+                200,
+                {
+                    "check_runs": [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                        {"id": 5, "name": "land-gate", "status": "completed", "conclusion": "failure"},
+                    ]
+                },
+            ),
+            sleep_fn=lambda dt: grace_clock.__setitem__(0, grace_clock[0] + dt),
+            time_fn=lambda: grace_clock[0],
+            poll_interval_s=20.0,
+            ignore_failed_run_ids={5},
+            rerun_grace_s=40.0,
+        )
+        self.assertFalse(ok_expired)
+        self.assertIn("`Land Gate`=failure", msg_expired)
+        self.assertEqual(grace_clock[0], 40.0)
+
+
+class LandGateTest(unittest.TestCase):
+    def _run_land_gate(
+        self,
+        *,
+        files: list[dict],
+        existing_tasks: set[str] | None = None,
+        file_contents: dict[str, tuple[int, dict]] | None = None,
+        files_status: int = 200,
+        hf_token: str = "test-hf-token",
+        is_fork: bool = False,
+        hf_opener=None,
+    ) -> dict:
+        existing = existing_tasks if existing_tasks is not None else set()
+        contents = file_contents if file_contents is not None else {}
+
+        def fake_api(path, token, method="GET", body=None):
+            if "/pulls/25/files" in path:
+                return (files_status, files) if files_status == 200 else (files_status, {"message": "error"})
+            for rel, resp in contents.items():
+                if f"contents/{rel}?ref={SHA_1}" in path:
+                    return resp
+            return 404, {"message": "Not Found"}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            for tid in existing:
+                p = base / "tasks" / tid / "task.toml"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("", encoding="utf-8")
+            return land_gate.run_gate(
+                repo="frontierwork/frontierwork",
+                pr_number=25,
+                head_sha=SHA_1,
+                token="test-gh-token",
+                hf_token=hf_token,
+                is_fork=is_fork,
+                base_root=base,
+                api_fn=fake_api,
+                hf_opener=hf_opener,
+            )
+
+    def test_workflow_permissions_and_review_labels_exclusion(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "land-gate.yml").read_text(encoding="utf-8")
+        self.assertIn("ref: ${{ github.base_ref }}", wf_text)
+        self.assertIn("persist-credentials: false", wf_text)
+        self.assertIn("contents: read", wf_text)
+        self.assertIn("pull-requests: read", wf_text)
+        self.assertNotIn(": write", wf_text)
+        self.assertIn("land-gate:", wf_text)
+        self.assertIn("HF_TOKEN: ${{ secrets.HF_TOKEN }}", wf_text)
+
+        review_wf = (REPO_ROOT / ".github" / "workflows" / "review-labels.yml").read_text(encoding="utf-8")
+        self.assertNotIn("Land Gate", review_wf)
+        self.assertNotIn("land-gate", review_wf)
+
+    def test_passes_immediately_for_tooling_and_task_fix(self):
+        hf_calls: list[str] = []
+
+        def fail_if_called(req, timeout=20):
+            hf_calls.append(req.full_url)
+            raise AssertionError("HF should not be queried for non-new-task PRs")
+
+        res_tool = self._run_land_gate(
+            files=[{"filename": "scripts/ci/common.py", "status": "modified"}],
+            hf_opener=fail_if_called,
+        )
+        self.assertTrue(res_tool["ok"])
+        self.assertEqual(res_tool["pr_kind"], "tooling/ci")
+        self.assertEqual(hf_calls, [])
+
+        res_fix = self._run_land_gate(
+            files=[{"filename": "tasks/demo-task/tests/checks.py", "status": "modified"}],
+            existing_tasks={"demo-task"},
+            hf_opener=fail_if_called,
+        )
+        self.assertTrue(res_fix["ok"])
+        self.assertEqual(res_fix["pr_kind"], "task fix")
+        self.assertEqual(hf_calls, [])
+
+    def test_new_task_enforces_admitted_release_and_hf_main_parity(self):
+        files = [
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        admitted_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"admitted"')
+
+        res_cand = self._run_land_gate(
+            files=files,
+            file_contents={
+                "tasks/demo-task/task.toml": (200, _b64(SAMPLE_TASK_TOML)),
+                "tasks/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=lambda req, timeout=20: _FakeResp(SAMPLE_MANIFEST),
+        )
+        self.assertFalse(res_cand["ok"])
+        summary = "\n".join(land_gate.render_summary(res_cand))
+        self.assertIn("APPROVE", summary)
+        self.assertIn("/confirm", summary)
+        self.assertIn("/land", summary)
+
+        res_hf_missing = self._run_land_gate(
+            files=files,
+            file_contents={
+                "tasks/demo-task/task.toml": (200, _b64(admitted_toml)),
+                "tasks/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=lambda req, timeout=20: (_ for _ in ()).throw(_http_err(req.full_url, 404)),
+        )
+        self.assertFalse(res_hf_missing["ok"])
+        self.assertTrue(res_hf_missing["results"][0]["release_ok"])
+        self.assertFalse(res_hf_missing["results"][0]["hf_ok"])
+
+        bad_manifest = {
+            "parts": {"environment/workspace": {"sha256": "f" * 64}},
+            "archives": SAMPLE_MANIFEST["archives"],
+        }
+        res_hf_mismatch = self._run_land_gate(
+            files=files,
+            file_contents={
+                "tasks/demo-task/task.toml": (200, _b64(admitted_toml)),
+                "tasks/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=lambda req, timeout=20: _FakeResp(bad_manifest),
+        )
+        self.assertFalse(res_hf_mismatch["ok"])
+        self.assertIn("SHA-256 mismatch", res_hf_mismatch["results"][0]["hf_msg"])
+
+        seen_urls: list[str] = []
+
+        def ok_hf_open(req, timeout=20):
+            seen_urls.append(req.full_url)
+            return _FakeResp(SAMPLE_MANIFEST)
+
+        res_ok = self._run_land_gate(
+            files=files,
+            file_contents={
+                "tasks/demo-task/task.toml": (200, _b64(admitted_toml)),
+                "tasks/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=ok_hf_open,
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(seen_urls, ["https://huggingface.co/datasets/frontierwork/frontierwork-data/resolve/main/demo-task/manifest.json"])
+
+        res_no_data = self._run_land_gate(
+            files=[{"filename": "tasks/demo-task/task.toml", "status": "added"}],
+            file_contents={"tasks/demo-task/task.toml": (200, _b64(admitted_toml))},
+            hf_opener=lambda req, timeout=20: (_ for _ in ()).throw(AssertionError("no HF call without data.json")),
+        )
+        self.assertTrue(res_no_data["ok"])
+
+    def test_multi_task_pr_and_github_api_errors_fail_closed(self):
+        admitted_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"admitted"')
+        res_multi = self._run_land_gate(
+            files=[
+                {"filename": "tasks/task-a/task.toml", "status": "added"},
+                {"filename": "tasks/task-b/task.toml", "status": "added"},
+            ],
+            file_contents={
+                "tasks/task-a/task.toml": (200, _b64(admitted_toml)),
+                "tasks/task-b/task.toml": (200, _b64(SAMPLE_TASK_TOML)),
+            },
+        )
+        self.assertFalse(res_multi["ok"])
+        self.assertEqual([r["task_id"] for r in res_multi["results"]], ["task-a", "task-b"])
+        self.assertTrue(res_multi["results"][0]["ok"])
+        self.assertFalse(res_multi["results"][1]["ok"])
+
+        res_files_err = self._run_land_gate(files=[], files_status=500)
+        self.assertFalse(res_files_err["ok"])
+        self.assertIn("HTTP 500", res_files_err["error"])
+
+        res_data_err = self._run_land_gate(
+            files=[{"filename": "tasks/demo-task/task.toml", "status": "added"}],
+            file_contents={
+                "tasks/demo-task/task.toml": (200, _b64(admitted_toml)),
+                "tasks/demo-task/data.json": (500, {"message": "Internal Server Error"}),
+            },
+        )
+        self.assertFalse(res_data_err["ok"])
+        self.assertIn("HTTP 500", res_data_err["results"][0]["hf_msg"])
+
+    def test_same_repo_401_fails_closed_and_fork_tree_fallback(self):
+        admitted_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"admitted"')
+        two_part_data = {
+            "format": 1,
+            "parts": {
+                "environment/workspace": {"sha256": PART_SHA, "bytes": 4096, "files": 3},
+                "solution/files": {"sha256": "b" * 64, "bytes": 1024, "files": 1},
+            },
+        }
+        files = [
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        contents = {
+            "tasks/demo-task/task.toml": (200, _b64(admitted_toml)),
+            "tasks/demo-task/data.json": (200, _b64(json.dumps(two_part_data))),
+        }
+
+        same_repo_urls: list[str] = []
+
+        def opener_401_only(req, timeout=20):
+            same_repo_urls.append(req.full_url)
+            raise _http_err(req.full_url, 401)
+
+        res_same_repo = self._run_land_gate(
+            files=files,
+            file_contents=contents,
+            hf_token="",
+            is_fork=False,
+            hf_opener=opener_401_only,
+        )
+        self.assertFalse(res_same_repo["ok"])
+        self.assertEqual(len(same_repo_urls), 1)
+        self.assertIn("/resolve/main/", same_repo_urls[0])
+
+        fork_bad_tok_urls: list[str] = []
+
+        def opener_fork_bad_tok(req, timeout=20):
+            fork_bad_tok_urls.append(req.full_url)
+            raise _http_err(req.full_url, 401)
+
+        res_fork_bad_tok = self._run_land_gate(
+            files=files,
+            file_contents=contents,
+            hf_token="expired-token",
+            is_fork=True,
+            hf_opener=opener_fork_bad_tok,
+        )
+        self.assertFalse(res_fork_bad_tok["ok"])
+        self.assertEqual(len(fork_bad_tok_urls), 1)
+
+        def opener_fork_404_tree(req, timeout=20):
+            if "/resolve/main/" in req.full_url:
+                raise _http_err(req.full_url, 401)
+            raise _http_err(req.full_url, 404)
+
+        res_fork_unmerged = self._run_land_gate(
+            files=files,
+            file_contents=contents,
+            hf_token="",
+            is_fork=True,
+            hf_opener=opener_fork_404_tree,
+        )
+        self.assertFalse(res_fork_unmerged["ok"])
+        self.assertIn("tree API HTTP 404", res_fork_unmerged["results"][0]["hf_msg"])
+
+        def opener_fork_incomplete_tree(req, timeout=20):
+            if "/resolve/main/" in req.full_url:
+                raise _http_err(req.full_url, 401)
+            return _FakeResp([
+                {"type": "file", "path": "demo-task/manifest.json", "size": 512},
+                {"type": "file", "path": "demo-task/runtime.tar.zst", "size": 2048},
+            ])
+
+        res_fork_missing_admit = self._run_land_gate(
+            files=files,
+            file_contents=contents,
+            hf_token="",
+            is_fork=True,
+            hf_opener=opener_fork_incomplete_tree,
+        )
+        self.assertFalse(res_fork_missing_admit["ok"])
+        self.assertIn("demo-task/admit.tar.zst", res_fork_missing_admit["results"][0]["hf_msg"])
+
+        def opener_fork_complete_tree(req, timeout=20):
+            if "/resolve/main/" in req.full_url:
+                raise _http_err(req.full_url, 401)
+            return _FakeResp([
+                {"type": "file", "path": "demo-task/manifest.json", "size": 512},
+                {"type": "file", "path": "demo-task/runtime.tar.zst", "size": 2048},
+                {"type": "file", "path": "demo-task/admit.tar.zst", "size": 1024},
+            ])
+
+        res_fork_ok = self._run_land_gate(
+            files=files,
+            file_contents=contents,
+            hf_token="",
+            is_fork=True,
+            hf_opener=opener_fork_complete_tree,
+        )
+        self.assertTrue(res_fork_ok["ok"])
+        self.assertIn("fork tree check", res_fork_ok["results"][0]["hf_msg"])
+
+
+class StrictProposalParsingTest(unittest.TestCase):
+    def _fake_issues_api(self, issues: dict[int, dict]):
+        def fake_api(path, token, method="GET", body=None):
+            for num, payload in issues.items():
+                if path.endswith(f"/issues/{num}"):
+                    return 200, payload
+            return 404, {"message": "Not Found"}
+
+        return fake_api
+
+    def test_pr23_trap_resolves_only_declared_issue_3_and_ignores_companion_5(self):
+        issues = {
+            3: {"number": 3, "labels": [{"name": "task-proposal"}, {"name": "track-b"}]},
+            5: {"number": 5, "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]},
+        }
+        pr23_body = (
+            "## Task\n\n"
+            "- Proposal issue (required for new tasks; for fixes use `Fixes #<issue>`): `#3`\n"
+            "- Task id: `tdc-prototype`\n\n"
+            "### Toolchain, EULA & Draft Status Disclosure\n"
+            "- Opened as **Draft** because proposal issue `#3` does not yet carry `proposal:accepted`.\n"
+            "- Shares packages with companion PR `tdc-code-density` (`#5`); once `#5` merges, rebase.\n"
+        )
+        api_fn = self._fake_issues_api(issues)
+        self.assertEqual(pr_overview.extract_proposal_issue_numbers(pr23_body, repo="frontierwork/frontierwork"), [3])
+        ok, msg = pr_overview.evaluate_proposal_link("frontierwork/frontierwork", pr23_body, "new task", "tok", api_fn=api_fn)
+        self.assertFalse(ok)
+        self.assertIn("#3", msg)
+        self.assertIn("not labeled `proposal:accepted`", msg)
+        linked = pr_overview.find_linked_proposal("frontierwork/frontierwork", pr23_body, "tok", api_fn=api_fn)
+        self.assertIsNotNone(linked)
+        self.assertEqual(linked["number"], 3)
+
+    def test_accepts_explicit_proposal_declarations_when_approved(self):
+        issues = {
+            5: {"number": 5, "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]},
+            13: {"number": 13, "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]},
+        }
+        api_fn = self._fake_issues_api(issues)
+        for body, expected_num in (
+            ("- Proposal issue (required for new tasks; for fixes use `Fixes #<issue>`): `#5` (Proposal: #5)\n", 5),
+            ("Proposal: #13\n", 13),
+            ("- **Proposal issue:** `#13`\n", 13),
+            ("**Proposal:** https://github.com/frontierwork/frontierwork/issues/13\n", 13),
+            ("- Proposal: [FW05](https://github.com/frontierwork/frontierwork/issues/5)\n", 5),
+            ("- Proposal: [#5](https://github.com/frontierwork/frontierwork/issues/5)\n", 5),
+        ):
+            ok, msg = pr_overview.evaluate_proposal_link("frontierwork/frontierwork", body, "new task", "tok", api_fn=api_fn)
+            self.assertTrue(ok, f"expected pass for {body!r}: {msg}")
+            self.assertIn(f"`#{expected_num}`", msg)
+            linked = pr_overview.find_linked_proposal("frontierwork/frontierwork", body, "tok", api_fn=api_fn)
+            self.assertEqual(linked["number"], expected_num)
+
+    def test_blocks_missing_declaration_and_smuggling_variants(self):
+        issues = {
+            3: {"number": 3, "labels": [{"name": "task-proposal"}, {"name": "track-b"}]},
+            5: {"number": 5, "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]},
+        }
+        api_fn = self._fake_issues_api(issues)
+        for bad_body in (
+            "Implements new task related to companion task (#5).\n",
+            "- Proposal issue (required for new tasks; for fixes use `Fixes #<issue>`): `#`\nCompanion (#5).\n",
+            "<!-- Proposal: #5 -->\nNo visible proposal declaration.\n",
+            "Proposal: https://github.com/other/repo/issues/5\n",
+            "- Proposal: [#5](https://github.com/other/repo/issues/99)\n",
+            "- Proposal: [#5](https://evil.example/issues/99)\n",
+            "Proposal #3 is related to companion task: #5\n",
+            "Intro\r\n```md\r\nProposal: #5\r\n```\r\n",
+        ):
+            self.assertEqual(pr_overview.extract_proposal_issue_numbers(bad_body, repo="frontierwork/frontierwork"), [])
+            ok, msg = pr_overview.evaluate_proposal_link("frontierwork/frontierwork", bad_body, "new task", "tok", api_fn=api_fn)
+            self.assertFalse(ok, f"expected fail for {bad_body!r}")
+            self.assertIn("missing `Proposal: #<issue>`", msg)
+            self.assertIsNone(pr_overview.find_linked_proposal("frontierwork/frontierwork", bad_body, "tok", api_fn=api_fn))
+
+        same_line_smuggle = "- Proposal issue (required for new tasks; for fixes use `Fixes #<issue>`): `#3` (companion #5)\n"
+        self.assertEqual(pr_overview.extract_proposal_issue_numbers(same_line_smuggle, repo="frontierwork/frontierwork"), [3])
+        ok_same, msg_same = pr_overview.evaluate_proposal_link(
+            "frontierwork/frontierwork", same_line_smuggle, "new task", "tok", api_fn=api_fn
+        )
+        self.assertFalse(ok_same)
+        self.assertIn("#3", msg_same)
+
+        dual_decl = "- Proposal issue: `#3`\nProposal: #5\n"
+        ok_dual, msg_dual = pr_overview.evaluate_proposal_link(
+            "frontierwork/frontierwork", dual_decl, "new task", "tok", api_fn=api_fn
+        )
+        self.assertFalse(ok_dual)
+        self.assertIn("#3", msg_dual)
+
+    def test_crlf_fenced_blocks_ignored_for_proposals_and_slash_commands(self):
+        crlf_proposal = "Notes\r\n```md\r\nProposal: #5\r\n```\r\n"
+        self.assertEqual(pr_overview.extract_proposal_issue_numbers(crlf_proposal, repo="frontierwork/frontierwork"), [])
+        self.assertEqual(pr_land.parse_land_command("Example:\r\n```bash\r\n/land\r\n```\r\n"), (False, False, ""))
+        self.assertEqual(pr_confirm.parse_confirm_command("Example:\r\n```\r\n/confirm\r\n```\r\n"), (False, "", ""))
+        self.assertEqual(
+            common.parse_slash_command("Example:\r\n```sh\r\n/approve\r\n```\r\n", ("/approve",)),
+            (None, []),
+        )
+
+
+class SiblingReadmissionLandTest(unittest.TestCase):
+    def test_split_new_and_sibling_tasks_rules(self):
+        files = [
+            {"filename": "images/linux/packages/slime-cua-runtime-0.3.0/package.toml", "status": "added"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/admission.json", "status": "modified"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/slime-cua-rl/task.toml", "status": "added"},
+            {"filename": "tasks/slime-cua-rl/data.json", "status": "added"},
+        ]
+        existing = {"ingolstadt-gtfs-peak"}
+        task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+        self.assertEqual(pr_kind, "new task")
+        self.assertEqual(task_ids, ["ingolstadt-gtfs-peak", "slime-cua-rl"])
+
+        new_ids, sib_ids, bad = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        self.assertEqual(new_ids, ["slime-cua-rl"])
+        self.assertEqual(sib_ids, ["ingolstadt-gtfs-peak"])
+        self.assertEqual(bad, {})
+
+        tampered = files + [{"filename": "tasks/ingolstadt-gtfs-peak/tests/checks.py", "status": "modified"}]
+        _, _, bad_tampered = pr_overview.split_new_and_sibling_tasks(tampered, task_ids, existing)
+        self.assertEqual(bad_tampered, {"ingolstadt-gtfs-peak": ["tests/checks.py"]})
+
+        removed = [
+            {"filename": "tasks/ingolstadt-gtfs-peak/admission.json", "status": "removed"},
+            {"filename": "tasks/slime-cua-rl/task.toml", "status": "added"},
+        ]
+        _, _, bad_removed = pr_overview.split_new_and_sibling_tasks(removed, task_ids, existing)
+        self.assertEqual(bad_removed, {"ingolstadt-gtfs-peak": ["admission.json"]})
+
+    def test_confirm_picks_new_task_id_over_alphabetically_earlier_sibling(self):
+        comments: list[str] = []
+        pr_files = [
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/zebra-new/task.toml", "status": "added"},
+            {"filename": "tasks/zebra-new/data.json", "status": "added"},
+        ]
+
+        def fake_api(path, token, method="GET", body=None):
+            if "/collaborators/" in path:
+                who = path.split("/collaborators/", 1)[1].split("/", 1)[0]
+                return 200, {"permission": "write" if who == "reviewer1" else "read"}
+            if method == "GET" and path.endswith("/pulls/7"):
+                return 200, {
+                    "number": 7,
+                    "state": "open",
+                    "draft": False,
+                    "user": {"login": "contributor1"},
+                    "head": {"sha": SHA_1},
+                    "body": "Proposal: #2\nPaired HF PR: `refs/pr/14`\n",
+                }
+            if method == "GET" and path.endswith("/issues/2"):
+                return 200, {
+                    "number": 2,
+                    "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}],
+                    "user": {"login": "contributor1"},
+                    "body": "",
+                }
+            if method == "GET" and path.endswith("/pulls/7/reviews?per_page=100"):
+                return 200, [{"user": {"login": "reviewer1"}, "state": "APPROVED"}]
+            if method == "GET" and "/check-runs" in path:
+                return 200, {
+                    "check_runs": [
+                        {"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                    ]
+                }
+            if method == "GET" and path.endswith("/issues/7"):
+                return 200, {"labels": [{"name": "new task"}, {"name": "waiting on provider"}]}
+            if method == "POST" and path.endswith("/issues/7/comments"):
+                comments.append(body["body"])
+                return 201, {"id": 1001}
+            return 200, {}
+
+        event = {
+            "issue": {"number": 7, "pull_request": {"url": "https://api.github.com/repos/frontierwork/frontierwork/pulls/7"}},
+            "comment": {"id": 501, "user": {"login": "contributor1"}, "body": "/confirm"},
+        }
+        rc = pr_confirm.process_confirm_event(
+            "frontierwork/frontierwork",
+            event,
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=lambda r, n, t: pr_files,
+            existing_tasks_fn=lambda: {"alpha-existing"},
+            discord_webhook="",
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("`tasks/zebra-new`", comments[0])
+        self.assertNotIn("`tasks/alpha-existing`", comments[0])
+
+    def _run_sibling_land(self, *, files, existing, dry_run=False):
+        base_case = PrLandWorkflowTest()
+        h = base_case._make_land_harness(pr_kind="new task", release="candidate", has_data=True)
+        base_api = h["api_fn"]
+
+        def wrapped_api(path, token, method="GET", body=None):
+            if method == "GET" and "/pulls/18/files" in path:
+                return 200, files
+            return base_api(path, token, method=method, body=body)
+
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=dry_run,
+            hf_write_token="test-hf-write-token",
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            api_fn=wrapped_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=lambda: set(existing),
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=h["push_admitted_fn"],
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        return rc, h["state"]
+
+    def test_land_allows_valid_sibling_base_image_readmission(self):
+        files = [
+            {"filename": "images/linux/packages/demo-pkg-1.0/package.toml", "status": "added"},
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/environment/Dockerfile", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_dry, state_dry = self._run_sibling_land(files=files, existing={"alpha-existing"}, dry_run=True)
+        self.assertEqual(rc_dry, 0)
+        self.assertIn("sibling re-admissions: `tasks/alpha-existing`", state_dry["comments"][0])
+        self.assertIn("tasks/demo-task/task.toml", state_dry["comments"][0])
+
+        rc_live, state_live = self._run_sibling_land(files=files, existing={"alpha-existing"}, dry_run=False)
+        self.assertEqual(rc_live, 0)
+        self.assertEqual(state_live["merge_calls"][0]["sha"], SHA_2)
+        self.assertIn(("hf_merge_pr", 13), state_live["events"])
+
+    def test_land_blocks_disallowed_sibling_edits_and_two_new_tasks(self):
+        bad_sibling_files = [
+            {"filename": "tasks/alpha-existing/admission.json", "status": "modified"},
+            {"filename": "tasks/alpha-existing/tests/checks.py", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_bad, state_bad = self._run_sibling_land(files=bad_sibling_files, existing={"alpha-existing"})
+        self.assertEqual(rc_bad, 1)
+        self.assertEqual(state_bad["events"], [])
+        self.assertIn("may only touch `environment/Dockerfile` and `admission.json`", state_bad["comments"][0])
+        self.assertIn("`tests/checks.py`", state_bad["comments"][0])
+
+        bad_data_files = [
+            {"filename": "tasks/alpha-existing/data.json", "status": "modified"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        rc_data, state_data = self._run_sibling_land(files=bad_data_files, existing={"alpha-existing"})
+        self.assertEqual(rc_data, 1)
+        self.assertEqual(state_data["events"], [])
+        self.assertIn("`data.json`", state_data["comments"][0])
+
+        two_new_files = [
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/other-new/task.toml", "status": "added"},
+        ]
+        rc_two, state_two = self._run_sibling_land(files=two_new_files, existing=set())
+        self.assertEqual(rc_two, 1)
+        self.assertEqual(state_two["events"], [])
+        self.assertIn("must add exactly 1 new task (found 2)", state_two["comments"][0])
+
+    def test_overview_marks_sibling_row_and_verifies_sibling_against_hf_main(self):
+        md = pr_overview.render_overview_markdown(
+            pr_kind="new task",
+            head_sha=SHA_1,
+            proposal_status="✅ Approved proposal `#2` (`proposal:accepted`)",
+            task_rows=[
+                {
+                    "task_id": "slime-cua-rl",
+                    "is_sibling": False,
+                    "field": "rl",
+                    "origin": "research",
+                    "interface": "shell",
+                    "difficulty": "days",
+                    "release": "candidate",
+                    "packages": "`slime`",
+                    "constraints": "20",
+                    "admission": "✅ admitted",
+                    "data_status": "✅ Verified",
+                    "has_data_json": True,
+                },
+                {
+                    "task_id": "ingolstadt-gtfs-peak",
+                    "is_sibling": True,
+                    "field": "traffic",
+                    "origin": "research",
+                    "interface": "shell",
+                    "difficulty": "hours",
+                    "release": "admitted",
+                    "packages": "`sumo`",
+                    "constraints": "9",
+                    "admission": "✅ admitted",
+                    "data_status": "✅ Verified at `frontierwork/frontierwork-data` @ `main`",
+                    "has_data_json": True,
+                },
+            ],
+        )
+        self.assertIn("#### Task: `tasks/slime-cua-rl`\n", md)
+        self.assertIn("#### Task: `tasks/ingolstadt-gtfs-peak` *(sibling base-image re-admission)*\n", md)
+
+        seen_revs: list[str] = []
+
+        def fake_fetch(repo, path, ref, token, **kwargs):
+            if path.endswith("/data.json"):
+                return json.dumps(SAMPLE_DATA_JSON)
+            return None
+
+        def fake_verify(task_id, data_json, hf_repo, hf_rev, hf_token, **kwargs):
+            seen_revs.append(f"{task_id}@{hf_rev}")
+            return True, f"✅ Verified at `{hf_repo}` @ `{hf_rev}`", SAMPLE_MANIFEST
+
+        orig_fetch = pr_overview._fetch_file
+        orig_verify = pr_overview.verify_hf_manifest
+        try:
+            pr_overview._fetch_file = fake_fetch
+            pr_overview.verify_hf_manifest = fake_verify
+            sib_row = pr_overview._inspect_task(
+                "frontierwork/frontierwork",
+                "ingolstadt-gtfs-peak",
+                SHA_1,
+                "Paired HF PR: `refs/pr/14`",
+                "gh-tok",
+                "hf-tok",
+                is_sibling=True,
+            )
+            new_row = pr_overview._inspect_task(
+                "frontierwork/frontierwork",
+                "slime-cua-rl",
+                SHA_1,
+                "Paired HF PR: `refs/pr/14`",
+                "gh-tok",
+                "hf-tok",
+                is_sibling=False,
+            )
+        finally:
+            pr_overview._fetch_file = orig_fetch
+            pr_overview.verify_hf_manifest = orig_verify
+
+        self.assertTrue(sib_row["is_sibling"])
+        self.assertFalse(new_row["is_sibling"])
+        self.assertEqual(seen_revs, ["ingolstadt-gtfs-peak@main", "slime-cua-rl@refs/pr/14"])
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ jobs:
       issues: write
       pull-requests: write
       checks: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:

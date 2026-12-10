@@ -313,6 +313,73 @@ class PrToolingTest(unittest.TestCase):
             p.write_text("{}", encoding="utf-8")
             self.assertEqual(render_harbor_check.find_report_file(Path(td)), p)
 
+    def test_detect_single_task_allows_sibling_readmission_and_blocks_disallowed_edits(self):
+        def _api_with(files):
+            def fake_api(endpoint, token, method="GET", body=None):
+                if "page=1" in endpoint:
+                    return 200, files
+                return 200, []
+
+            return fake_api
+
+        valid_files = [
+            {"filename": "images/linux/packages/numpy-2.2.6/package.toml", "status": "added"},
+            {"filename": "tasks/active-inference-lacan-audit/task.toml", "status": "added"},
+            {"filename": "tasks/active-inference-lacan-audit/tests/checks.py", "status": "added"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/admission.json", "status": "modified"},
+            {"filename": "tasks/ingolstadt-gtfs-peak/environment/Dockerfile", "status": "modified"},
+        ]
+        path, err = pr_review_gate._detect_single_task(
+            "frontierwork/frontierwork",
+            26,
+            "tok",
+            api_fn=_api_with(valid_files),
+            existing_tasks_fn=lambda: {"ingolstadt-gtfs-peak"},
+        )
+        self.assertEqual((path, err), ("tasks/active-inference-lacan-audit", ""))
+
+        bad_sibling_files = valid_files + [
+            {"filename": "tasks/ingolstadt-gtfs-peak/tests/checks.py", "status": "modified"},
+        ]
+        path_bad, err_bad = pr_review_gate._detect_single_task(
+            "frontierwork/frontierwork",
+            26,
+            "tok",
+            api_fn=_api_with(bad_sibling_files),
+            existing_tasks_fn=lambda: {"ingolstadt-gtfs-peak"},
+        )
+        self.assertEqual(path_bad, "")
+        self.assertIn("non-readmission files", err_bad)
+        self.assertIn("tests/checks.py", err_bad)
+
+        two_new_files = [
+            {"filename": "tasks/task-a/task.toml", "status": "added"},
+            {"filename": "tasks/task-b/task.toml", "status": "added"},
+        ]
+        path_two, err_two = pr_review_gate._detect_single_task(
+            "frontierwork/frontierwork",
+            26,
+            "tok",
+            api_fn=_api_with(two_new_files),
+            existing_tasks_fn=lambda: {"ingolstadt-gtfs-peak"},
+        )
+        self.assertEqual(path_two, "")
+        self.assertIn("multiple new tasks", err_two)
+
+        two_fix_files = [
+            {"filename": "tasks/task-a/tests/checks.py", "status": "modified"},
+            {"filename": "tasks/task-b/tests/checks.py", "status": "modified"},
+        ]
+        path_fix, err_fix = pr_review_gate._detect_single_task(
+            "frontierwork/frontierwork",
+            26,
+            "tok",
+            api_fn=_api_with(two_fix_files),
+            existing_tasks_fn=lambda: {"task-a", "task-b"},
+        )
+        self.assertEqual(path_fix, "")
+        self.assertIn("modifies multiple tasks", err_fix)
+
 
 class ReviewerAssignTest(unittest.TestCase):
     def test_parse_assign_args_and_slots(self):

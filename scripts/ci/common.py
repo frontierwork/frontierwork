@@ -16,7 +16,7 @@ CANARY_COMMENT = (
 )
 USER_AGENT = "FrontierWork-CI/1.0 (+https://github.com/frontierwork/frontierwork)"
 
-FENCE_RE = re.compile(r"(?m)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.S)
+FENCE_RE = re.compile(r"(?m)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$", re.S)
 QUOTE_RE = re.compile(r"(?m)^[ \t]*>.*$")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 PROPOSER_RE = re.compile(r"(?im)^\s*-\s*\*\*Proposer GitHub:\*\*\s*`?@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)`?\s*$")
@@ -31,6 +31,9 @@ CONFIRM_MARKER_RE = re.compile(
 REQUIRED_CHECKS = (
     ("check", ("check",)),
     ("Proposal Gate", ("proposal-gate", "proposal gate")),
+)
+LAND_REQUIRED_CHECKS = REQUIRED_CHECKS + (
+    ("Land Gate", ("land-gate", "land gate")),
 )
 TRUSTED_BOT_LOGINS = frozenset({"github-actions[bot]"})
 
@@ -79,7 +82,8 @@ def resolve_workflow_run_prs(repo: str, wf: dict, token: str, api_fn=None) -> li
 
 
 def strip_markdown_blocks(text: str) -> str:
-    cleaned = FENCE_RE.sub("", text or "")
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = FENCE_RE.sub("", normalized)
     cleaned = QUOTE_RE.sub("", cleaned)
     return cleaned
 
@@ -329,6 +333,7 @@ def evaluate_required_checks(
     *,
     api_fn=None,
     required: tuple[tuple[str, tuple[str, ...]], ...] = REQUIRED_CHECKS,
+    ignore_failed_run_ids: set[int] | frozenset[int] | None = None,
 ) -> dict:
     call = api_fn or gh_api
     all_runs: list[dict] = []
@@ -369,7 +374,7 @@ def evaluate_required_checks(
             if str(run.get("name") or "").strip().lower() in alias_set
         ]
         if not matched:
-            details[label] = {"ok": False, "status": "missing", "conclusion": ""}
+            details[label] = {"ok": False, "status": "missing", "conclusion": "", "failed_run_ids": []}
             continue
         by_suite: dict[object, tuple[int, int, dict]] = {}
         has_suite = any(isinstance(r.get("check_suite"), dict) and r["check_suite"].get("id") is not None for _, r in matched)
@@ -386,14 +391,25 @@ def evaluate_required_checks(
                 "ok": False,
                 "status": "pending",
                 "conclusion": str(pending[0].get("status") or "in_progress").lower(),
+                "failed_run_ids": [],
             }
             continue
         failed = [r for r in latest_runs if str(r.get("conclusion") or "").lower() != "success"]
         if failed:
+            failed_ids = [int(r.get("id") or 0) for r in failed if int(r.get("id") or 0) > 0]
+            ignored = ignore_failed_run_ids or ()
+            if ignored and failed_ids and all(rid in ignored for rid in failed_ids):
+                details[label] = {
+                    "ok": False,
+                    "status": "pending",
+                    "conclusion": "rerun_pending",
+                    "failed_run_ids": failed_ids,
+                }
+                continue
             conc = str(failed[0].get("conclusion") or "failure").lower()
-            details[label] = {"ok": False, "status": conc, "conclusion": conc}
+            details[label] = {"ok": False, "status": conc, "conclusion": conc, "failed_run_ids": failed_ids}
             continue
-        details[label] = {"ok": True, "status": "success", "conclusion": "success"}
+        details[label] = {"ok": True, "status": "success", "conclusion": "success", "failed_run_ids": []}
 
     return {
         "ok": all(v["ok"] for v in details.values()),
