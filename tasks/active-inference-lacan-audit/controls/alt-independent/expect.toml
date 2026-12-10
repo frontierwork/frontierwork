@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Independent multi-module OOP architecture using SHA-256 keyed Philox CRN, Brent root finding, tree-BFS planning, uncompressed NPZ, and 5000 MC resamples."

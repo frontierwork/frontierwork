@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Pools primary 5_2_6 and robustness 8_8_8 environments when computing primary Delta_memory and Delta_schedule_hard statistics."
+fails = ["confirmatory-statistics"]

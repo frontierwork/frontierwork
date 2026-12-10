@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Uses a shifted action RNG stream for filter_l1.00_sigma1 instead of shared CRN, breaking elementwise identity with hard."
+fails = ["crn-limit-equivalence"]
