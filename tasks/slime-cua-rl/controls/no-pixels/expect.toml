@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Training samples carry the tokens of each step but no image tensors, so the trainer sees image placeholders with nothing behind them."
+fails = ["trained-images"]

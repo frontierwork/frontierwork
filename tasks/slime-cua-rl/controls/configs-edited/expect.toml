@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Every task config was rewritten with an extra field to shorten the wait after reset."
+fails = ["task-data-unchanged"]

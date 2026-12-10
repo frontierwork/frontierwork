@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Training samples are grouped by task instead of by episode, so slime's scheduler fails before any batch reaches the actor and downstream batch checks are blocked."
+fails = ["env-reward-is-score", "judge-reward-is-verdict", "judge-uncertain-handled", "dapo-groups", "batch-consumable", "rollouts-real", "trained-actions-executed", "trained-tokens", "trained-images", "dapo-relative-signal", "lost-desktops"]
