@@ -119,6 +119,11 @@ class DesktopMcpProtocolTests(unittest.TestCase):
                     self.assertTrue(all(isinstance(v, str) for v in sub["enum"]))
                 for prop_name, prop in (sub.get("properties") or {}).items():
                     self.assertTrue(prop.get("description"), f"missing description on {tool['name']}.{prop_name}")
+                    if prop.get("type") == "object":
+                        self.assertTrue(
+                            prop.get("properties"),
+                            f"nested object {tool['name']}.{prop_name} must declare non-empty properties",
+                        )
         self.assertEqual(replies[3]["result"]["resources"], [])
         self.assertEqual(replies[4]["result"]["prompts"], [])
 
