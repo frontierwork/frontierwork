@@ -45,11 +45,14 @@ Per trial, `<jobs>/<job>/<trial>/` holds `result.json` (the reward and the agent
 
 ## Desktop tasks
 
-A task with `interface = "desktop"` needs an agent that operates a desktop. With Harbor's own agent:
+A task with `interface = "desktop"` can run with Harbor's `computer-1` agent or with an MCP-capable CLI agent (`codex`, `claude-code`, `antigravity-cli`):
 
 ```bash
+bash skills/run-tasks/run.sh codex -m <model> -p tasks/<task-id>
 bash skills/run-tasks/run.sh computer-1 -m <model> -p tasks/<task-id> -- --ak 'extra_tools=["bash"]'
 ```
+
+When running a local Docker desktop task with an agent from `images/agents.toml`, `python3 -m frontierwork run` automatically mounts `images/desktop/fw-desktop-mcp` read-only, passes `--mcp-config images/desktop/mcp.json` (or `images/desktop/mcp-normalized.json` automatically for Gemini models, which natively ground in `[0, 1000]`), and sets `DISPLAY=:1` so the agent can capture screenshots, batch multi-step GUI sequences, drag/drop, read/write the X11 clipboard, input Unicode/CJK reliably, and focus/tile X11 windows over stdio MCP without modifying the task image. Pass `--mcp-config` yourself to override, set `FW_DESKTOP_COORDS=pixel|normalized` to force a coordinate space, or set `FW_NO_DESKTOP_MCP=1` to disable.
 
 ## When it stops early
 
