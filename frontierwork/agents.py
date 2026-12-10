@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,22 @@ ENVIRONMENT = ("-e", "--env")
 PATHS = ("-p", "--path")
 MOUNTS = ("--mounts", "--mounts-json")
 KWARG = ("--ak", "--agent-kwarg")
+AGENT_ENV = ("--ae", "--agent-env")
+MODEL_FLAGS = ("-m", "--model")
+MCP_CONFIG = ("--mcp-config",)
+DESKTOP_MCP_BIN = Path("images") / "desktop" / "fw-desktop-mcp"
+DESKTOP_MCP_CONFIG = Path("images") / "desktop" / "mcp.json"
+DESKTOP_MCP_NORMALIZED_CONFIG = Path("images") / "desktop" / "mcp-normalized.json"
+DESKTOP_MCP_TARGET = "/usr/local/bin/fw-desktop-mcp"
+NO_DESKTOP_MCP_ENV = "FW_NO_DESKTOP_MCP"
+DESKTOP_MCP_FORWARD_ENVS = (
+    "FW_DESKTOP_COORDS",
+    "FW_DESKTOP_SCREENSHOT_FORMAT",
+    "FW_DESKTOP_MAX_IMAGE_DIM",
+    "FW_DESKTOP_TEXT_ONLY",
+    "FW_DESKTOP_MINIMAL",
+)
+DEFAULT_DISPLAY = ":1"
 ASKED = "version="
 LATEST = "latest"
 
@@ -253,6 +270,86 @@ def _programs(source: Source, asked: str | None, platform: str, root: Path, open
         return kept, fetch(source, kept, platform, root, opener), f" (the newest in {CACHE}; {exc})"
 
 
+def _has_flag(arguments: list, flags: tuple) -> bool:
+    return any(word.partition("=")[0] in flags for word in arguments)
+
+
+def _has_agent_env(arguments: list, key: str) -> bool:
+    prefix = f"{key}="
+    index = 0
+    while index < len(arguments):
+        name, equals, value = arguments[index].partition("=")
+        if name in AGENT_ENV:
+            entry = value if equals else "".join(arguments[index + 1:index + 2])
+            if entry.startswith(prefix):
+                return True
+            index += 1 if equals else 2
+        else:
+            index += 1
+    return False
+
+
+def _has_desktop_tasks(arguments: list, root: Path) -> bool:
+    for raw in task_paths(arguments):
+        candidate = Path(raw) if Path(raw).is_absolute() else root / raw
+        if not candidate.exists():
+            continue
+        try:
+            task_dirs = spec.find_tasks([str(candidate)])
+        except spec.TaskError:
+            continue
+        for task_dir in task_dirs:
+            try:
+                if spec.load_task(task_dir).metadata.get("interface") == "desktop":
+                    return True
+            except spec.TaskError:
+                continue
+    return False
+
+
+def _model_name(arguments: list) -> str:
+    index = 0
+    found = ""
+    while index < len(arguments):
+        name, equals, value = arguments[index].partition("=")
+        if name in MODEL_FLAGS:
+            found = value if equals else "".join(arguments[index + 1:index + 2])
+            index += 1 if equals else 2
+        else:
+            index += 1
+    return found
+
+
+def _wants_normalized_coords(arguments: list) -> bool:
+    explicit = os.environ.get("FW_DESKTOP_COORDS", "").strip().lower()
+    if explicit == "normalized":
+        return True
+    if explicit == "pixel":
+        return False
+    return "gemini" in _model_name(arguments).lower()
+
+
+def _desktop_mcp_wiring(arguments: list, root: Path) -> tuple[list, list, str]:
+    if os.environ.get(NO_DESKTOP_MCP_ENV) or _has_flag(arguments, MCP_CONFIG):
+        return [], [], ""
+    binary = root / DESKTOP_MCP_BIN
+    normalized = _wants_normalized_coords(arguments)
+    norm_config = root / DESKTOP_MCP_NORMALIZED_CONFIG
+    config = norm_config if (normalized and norm_config.is_file()) else (root / DESKTOP_MCP_CONFIG)
+    if not (binary.is_file() and config.is_file()) or not _has_desktop_tasks(arguments, root):
+        return [], [], ""
+    extra_args = [MCP_CONFIG[0], str(config.resolve())]
+    if not _has_agent_env(arguments, "DISPLAY"):
+        extra_args += [AGENT_ENV[0], f"DISPLAY={DEFAULT_DISPLAY}"]
+    for env_key in DESKTOP_MCP_FORWARD_ENVS:
+        env_val = os.environ.get(env_key)
+        if env_val and not _has_agent_env(arguments, env_key):
+            extra_args += [AGENT_ENV[0], f"{env_key}={env_val}"]
+    mount = [{"type": "bind", "source": str(binary.resolve()), "target": DESKTOP_MCP_TARGET, "read_only": True}]
+    coord_note = " (normalized [0, 1000] coords)" if config == norm_config else ""
+    return extra_args, mount, f"; desktop MCP mounted{coord_note}"
+
+
 def harbor_arguments(agent: str, arguments: list, root: Path = spec.REPO_ROOT, platform=image_platform,
                      opener=_open) -> tuple:
     head = ["run", "-a", agent]
@@ -266,16 +363,22 @@ def harbor_arguments(agent: str, arguments: list, root: Path = spec.REPO_ROOT, p
         head += [KWARG[0], ASKED + source.version]
     if _environment(arguments) != "docker":
         return head + list(arguments), f"{agent}: Harbor installs it; the cache serves docker only"
+    mcp_args, mcp_mounts, mcp_note = _desktop_mcp_wiring(arguments, root)
+    head += mcp_args
     version, programs, note = _programs(source, asked, platform(), root, opener)
     if version is None:
+        if mcp_mounts:
+            rest, given = _mounts(list(arguments))
+            head += ["--mounts", json.dumps(given + mcp_mounts)]
+            return head + rest, f"{agent}: {note}; Harbor installs it{mcp_note}"
         return head + list(arguments), f"{agent}: {note}; Harbor installs it"
     rest, given = _mounts(list(arguments))
     if asked == LATEST:
         rest = [word[:-len(LATEST)] + version if word.endswith(ASKED + LATEST) else word for word in rest]
     mounts = [{"type": "bind", "source": str(program.resolve()), "target": f"{source.target.rstrip('/')}/{name}",
                "read_only": True} for name, program in programs.items()]
-    head += ["--mounts", json.dumps(given + mounts)]
-    return head + rest, f"{agent} {version}{note}: {', '.join(programs)} mounted read-only in {source.target}"
+    head += ["--mounts", json.dumps(given + mounts + mcp_mounts)]
+    return head + rest, f"{agent} {version}{note}: {', '.join(programs)} mounted read-only in {source.target}{mcp_note}"
 
 
 def run(agent: str, arguments: list) -> int:

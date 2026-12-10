@@ -1,0 +1,2310 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import atexit
+import base64
+import ctypes
+import ctypes.util
+import hashlib
+import json
+import math
+import os
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+SERVER_INFO = {"name": "fw-desktop-mcp", "version": "0.3.0"}
+DEFAULT_DISPLAY = ":1"
+COORD_NORM_MAX = 1000
+DEFAULT_MAX_IMAGE_DIM = 1568
+BUTTON_MAP = {"left": "1", "middle": "2", "right": "3"}
+SCROLL_MAP = {"up": "4", "down": "5", "left": "6", "right": "7"}
+MIME_MAP = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+CLIPBOARD_DIRECT_LIMIT = 200_000
+CLIPBOARD_INCR_CHUNK = 65_536
+BATCH_WALL_BUDGET_SEC = 60.0
+
+TERMINAL_WM_CLASSES = frozenset({
+    "alacritty",
+    "contour",
+    "foot",
+    "ghostty",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "kgx",
+    "kitty",
+    "konsole",
+    "lxterminal",
+    "mate-terminal",
+    "qterminal",
+    "rio",
+    "rxvt",
+    "st",
+    "st-256color",
+    "tabby",
+    "terminator",
+    "tilix",
+    "urxvt",
+    "warp",
+    "wezterm",
+    "xfce4-terminal",
+    "xterm",
+})
+
+KEY_ALIASES = {
+    "enter": "Return",
+    "return": "Return",
+    "kpenter": "KP_Enter",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "space": "space",
+    "spacebar": "space",
+    "backspace": "BackSpace",
+    "bs": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+    "fwddelete": "Delete",
+    "forwarddelete": "Delete",
+    "insert": "Insert",
+    "ins": "Insert",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Page_Up",
+    "pgup": "Page_Up",
+    "prior": "Page_Up",
+    "pagedown": "Page_Down",
+    "pgdn": "Page_Down",
+    "next": "Page_Down",
+    "up": "Up",
+    "arrowup": "Up",
+    "down": "Down",
+    "arrowdown": "Down",
+    "left": "Left",
+    "arrowleft": "Left",
+    "right": "Right",
+    "arrowright": "Right",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "option": "alt",
+    "shift": "shift",
+    "super": "Super_L",
+    "meta": "Super_L",
+    "cmd": "Super_L",
+    "command": "Super_L",
+    "win": "Super_L",
+    "capslock": "Caps_Lock",
+    "printscreen": "Print",
+    "plus": "plus",
+    "minus": "minus",
+    "equal": "equal",
+    "equals": "equal",
+    "comma": "comma",
+    "period": "period",
+    "dot": "period",
+    "slash": "slash",
+    "backslash": "backslash",
+    "semicolon": "semicolon",
+    "colon": "colon",
+    "underscore": "underscore",
+    "asterisk": "asterisk",
+    "star": "asterisk",
+    "parenleft": "parenleft",
+    "parenright": "parenright",
+    "bracketleft": "bracketleft",
+    "bracketright": "bracketright",
+    "grave": "grave",
+    "tilde": "asciitilde",
+    "quote": "apostrophe",
+    "apostrophe": "apostrophe",
+    "quotedbl": "quotedbl",
+}
+
+MODIFIER_KEY_MAP = {
+    "ctrl": "Control_L",
+    "control": "Control_L",
+    "alt": "Alt_L",
+    "option": "Alt_L",
+    "shift": "Shift_L",
+    "super": "Super_L",
+    "meta": "Super_L",
+    "cmd": "Super_L",
+    "command": "Super_L",
+    "win": "Super_L",
+}
+
+BATCH_TOOL_ALIASES = {
+    "screenshot": "desktop_screenshot",
+    "click": "desktop_click",
+    "move": "desktop_move",
+    "drag": "desktop_drag",
+    "mouse_down": "desktop_mouse_down",
+    "mouse_up": "desktop_mouse_up",
+    "scroll": "desktop_scroll",
+    "type": "desktop_type",
+    "key": "desktop_key",
+    "clipboard_read": "desktop_clipboard_read",
+    "clipboard_write": "desktop_clipboard_write",
+    "windows": "desktop_windows",
+    "focus": "desktop_focus",
+    "wait": "desktop_wait",
+}
+
+MINIMAL_TOOL_NAMES = frozenset({
+    "desktop_screenshot",
+    "desktop_click",
+    "desktop_drag",
+    "desktop_scroll",
+    "desktop_type",
+    "desktop_key",
+    "desktop_clipboard_read",
+    "desktop_clipboard_write",
+    "desktop_windows",
+    "desktop_focus",
+    "desktop_batch",
+    "desktop_wait",
+})
+
+HARNESS_WRAPPER_KEYS = frozenset({"toolSummary", "intent"})
+
+TRAILING_XML_TAG_RE = re.compile(
+    r"(?:\s*</(?:text|invoke|parameter|function_calls?|tool_use|tool_call|antml:[a-zA-Z0-9_:-]+)>)+$"
+)
+
+CONFIG: dict[str, Any] = {
+    "display": None,
+    "coords": "pixel",
+    "format": "png",
+    "max_image_dim": DEFAULT_MAX_IMAGE_DIM,
+    "text_only": False,
+    "minimal": False,
+}
+
+WM_BOOTSTRAPPED = False
+INSTRUCTIONS_SENT_ON_CALL = False
+LAST_SCREEN_HASH: str | None = None
+LAST_CAPTURE_SCALE: tuple[float, float] = (1.0, 1.0)
+HELD_BUTTONS: set[str] = set()
+HELD_KEYS: set[str] = set()
+
+
+class UnknownToolError(Exception):
+    pass
+
+
+def _display() -> str:
+    return str(CONFIG["display"] or os.environ.get("DISPLAY") or DEFAULT_DISPLAY)
+
+
+def _coord_space() -> str:
+    return str(CONFIG["coords"] or "pixel")
+
+
+def _default_format() -> str:
+    return str(CONFIG["format"] or "png")
+
+
+def _max_image_dim() -> int:
+    return max(0, int(CONFIG["max_image_dim"]))
+
+
+def _xenv() -> dict[str, str]:
+    env = dict(os.environ)
+    env["DISPLAY"] = _display()
+    return env
+
+
+def _run(cmd: list[str], timeout: float = 15.0, input_bytes: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        env=_xenv(),
+        input=input_bytes,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+
+
+def _xdotool_checked(args: list[str], timeout: float = 15.0) -> None:
+    proc = _run(["xdotool", *args], timeout=timeout)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"xdotool {' '.join(args)} failed (rc={proc.returncode}): {err}")
+
+
+def _release_held_inputs(buttons: set[str] | None = None, keys: set[str] | None = None) -> None:
+    rel_buttons = list(buttons if buttons is not None else HELD_BUTTONS)
+    rel_keys = list(keys if keys is not None else HELD_KEYS)
+    cmd: list[str] = []
+    for btn in rel_buttons:
+        cmd += ["mouseup", btn]
+    for k in rel_keys:
+        cmd += ["keyup", k]
+    if cmd:
+        try:
+            _run(["xdotool", *cmd], timeout=3.0)
+        except Exception:
+            pass
+    if buttons is None:
+        HELD_BUTTONS.clear()
+    if keys is None:
+        HELD_KEYS.clear()
+
+
+atexit.register(_release_held_inputs)
+
+
+def _display_geometry() -> tuple[int, int]:
+    proc = _run(["xdotool", "getdisplaygeometry"], timeout=5.0)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"X11 display {_display()} is not reachable: {err or 'xdotool failed'}")
+    parts = proc.stdout.decode("utf-8", "replace").split()
+    if len(parts) < 2:
+        raise RuntimeError(f"Unexpected xdotool geometry output: {parts!r}")
+    width, height = int(parts[0]), int(parts[1])
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"Invalid X11 display geometry {width}x{height}")
+    return width, height
+
+
+def _clamp(val: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, val))
+
+
+def _to_pixel_xy(x: float, y: float, geometry: tuple[int, int] | None = None) -> tuple[int, int]:
+    width, height = geometry or _display_geometry()
+    if _coord_space() == "normalized":
+        px = round(float(x) * (width - 1) / COORD_NORM_MAX)
+        py = round(float(y) * (height - 1) / COORD_NORM_MAX)
+    else:
+        sx, sy = LAST_CAPTURE_SCALE
+        px = round(float(x) * sx)
+        py = round(float(y) * sy)
+    return _clamp(px, 0, max(0, width - 1)), _clamp(py, 0, max(0, height - 1))
+
+
+def _from_pixel_xy(px: int, py: int, geometry: tuple[int, int]) -> tuple[int, int]:
+    width, height = geometry
+    if _coord_space() == "normalized" and width > 1 and height > 1:
+        return (
+            _clamp(round(px * COORD_NORM_MAX / (width - 1)), 0, COORD_NORM_MAX),
+            _clamp(round(py * COORD_NORM_MAX / (height - 1)), 0, COORD_NORM_MAX),
+        )
+    sx, sy = LAST_CAPTURE_SCALE
+    if sx != 1.0 or sy != 1.0:
+        return round(px / sx), round(py / sy)
+    return px, py
+
+
+def _normalize_box_dict(box: dict[str, Any]) -> dict[str, float]:
+    if not isinstance(box, dict):
+        raise ValueError("region/frame must be an object")
+    if all(k in box for k in ("x1", "y1", "x2", "y2")):
+        x1, y1, x2, y2 = float(box["x1"]), float(box["y1"]), float(box["x2"]), float(box["y2"])
+        return {"x": min(x1, x2), "y": min(y1, y2), "width": abs(x2 - x1), "height": abs(y2 - y1)}
+    for req in ("x", "y", "width", "height"):
+        if req not in box:
+            raise ValueError(f"region/frame missing required field {req!r}")
+    return {
+        "x": float(box["x"]),
+        "y": float(box["y"]),
+        "width": float(box["width"]),
+        "height": float(box["height"]),
+    }
+
+
+def _to_pixel_region(region: dict[str, Any], geometry: tuple[int, int]) -> dict[str, int]:
+    box = _normalize_box_dict(region)
+    width, height = geometry
+    if _coord_space() == "normalized":
+        x0 = _clamp(round(box["x"] * (width - 1) / COORD_NORM_MAX), 0, max(0, width - 1))
+        y0 = _clamp(round(box["y"] * (height - 1) / COORD_NORM_MAX), 0, max(0, height - 1))
+        rw = max(1, min(width - x0, round(box["width"] * width / COORD_NORM_MAX)))
+        rh = max(1, min(height - y0, round(box["height"] * height / COORD_NORM_MAX)))
+        return {"x": x0, "y": y0, "width": rw, "height": rh}
+    sx, sy = LAST_CAPTURE_SCALE
+    rx = _clamp(round(box["x"] * sx), 0, max(0, width - 1))
+    ry = _clamp(round(box["y"] * sy), 0, max(0, height - 1))
+    rw = max(1, min(width - rx, round(box["width"] * sx)))
+    rh = max(1, min(height - ry, round(box["height"] * sy)))
+    return {"x": rx, "y": ry, "width": rw, "height": rh}
+
+
+def _ensure_wm() -> bool:
+    global WM_BOOTSTRAPPED
+    if WM_BOOTSTRAPPED:
+        return True
+    _display_geometry()
+    if not shutil.which("wmctrl"):
+        return False
+    check = _run(["wmctrl", "-m"], timeout=3.0)
+    if check.returncode == 0:
+        WM_BOOTSTRAPPED = True
+        return True
+    xfwm4 = shutil.which("xfwm4")
+    if not xfwm4:
+        return False
+    dbus_launch = shutil.which("dbus-launch")
+    cmd = (
+        [dbus_launch, "--exit-with-session", xfwm4, f"--display={_display()}"]
+        if dbus_launch
+        else [xfwm4, f"--display={_display()}"]
+    )
+    subprocess.Popen(
+        cmd,
+        env=_xenv(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if _run(["wmctrl", "-m"], timeout=2.0).returncode == 0:
+            WM_BOOTSTRAPPED = True
+            return True
+        time.sleep(0.15)
+    return False
+
+
+def _window_wm_classes(wid: str) -> list[str]:
+    if not shutil.which("xprop"):
+        return []
+    proc = _run(["xprop", "-id", wid, "WM_CLASS"], timeout=3.0)
+    if proc.returncode != 0:
+        return []
+    txt = proc.stdout.decode("utf-8", "replace")
+    _, _, rhs = txt.partition("=")
+    return re.findall(r'"([^"]+)"', rhs)
+
+
+def _active_window_id_raw() -> str | None:
+    proc = _run(["xdotool", "getactivewindow"], timeout=3.0)
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.decode("utf-8", "replace").strip()
+    return raw if raw.isdigit() else None
+
+
+def _active_window_is_terminal() -> bool:
+    wid = _active_window_id_raw()
+    if not wid:
+        return False
+    return any(val.lower() in TERMINAL_WM_CLASSES for val in _window_wm_classes(wid))
+
+
+def _cursor_location_px() -> dict[str, int] | None:
+    proc = _run(["xdotool", "getmouselocation", "--shell"], timeout=3.0)
+    if proc.returncode != 0:
+        return None
+    vals: dict[str, int] = {}
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        key, _, val = line.partition("=")
+        if key in ("X", "Y") and val.strip().lstrip("-").isdigit():
+            vals[key.lower()] = int(val.strip())
+    return vals if ("x" in vals and "y" in vals) else None
+
+
+def _format_cursor(cursor_px: dict[str, int] | None, geometry: tuple[int, int]) -> dict[str, int] | None:
+    if cursor_px is None:
+        return None
+    if _coord_space() == "normalized" or LAST_CAPTURE_SCALE != (1.0, 1.0):
+        nx, ny = _from_pixel_xy(cursor_px["x"], cursor_px["y"], geometry)
+        return {"x": nx, "y": ny, "pixel_x": cursor_px["x"], "pixel_y": cursor_px["y"]}
+    return cursor_px
+
+
+def _active_window() -> dict[str, Any] | None:
+    raw = _active_window_id_raw()
+    if not raw:
+        return None
+    wid = int(raw)
+    name_proc = _run(["xdotool", "getwindowname", raw], timeout=3.0)
+    title = name_proc.stdout.decode("utf-8", "replace").strip() if name_proc.returncode == 0 else ""
+    classes = _window_wm_classes(raw)
+    return {
+        "id": f"0x{wid:08x}",
+        "title": title,
+        "wm_class": classes[-1] if classes else "",
+    }
+
+
+def _stacking_order() -> dict[str, int]:
+    if not shutil.which("xprop"):
+        return {}
+    proc = _run(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"], timeout=3.0)
+    if proc.returncode != 0:
+        return {}
+    txt = proc.stdout.decode("utf-8", "replace")
+    ids = re.findall(r"0x[0-9a-fA-F]+", txt)
+    return {f"0x{int(wid, 16):08x}": idx for idx, wid in enumerate(ids)}
+
+
+def _list_windows() -> list[dict[str, Any]]:
+    _ensure_wm()
+    active_raw = _active_window_id_raw()
+    active_hex = f"0x{int(active_raw):08x}" if active_raw else None
+    z_map = _stacking_order()
+    proc = _run(["wmctrl", "-lGpx"], timeout=5.0)
+    if proc.returncode != 0:
+        return []
+    windows: list[dict[str, Any]] = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split(None, 9)
+        if len(parts) < 9:
+            continue
+        title = parts[9] if len(parts) > 9 else ""
+        try:
+            wid_hex = f"0x{int(parts[0], 16):08x}"
+            windows.append({
+                "id": wid_hex,
+                "desktop": int(parts[1]),
+                "pid": int(parts[2]),
+                "x": int(parts[3]),
+                "y": int(parts[4]),
+                "width": int(parts[5]),
+                "height": int(parts[6]),
+                "wm_class": parts[7],
+                "title": title,
+                "active": wid_hex == active_hex,
+                "z_index": z_map.get(wid_hex, -1),
+            })
+        except ValueError:
+            continue
+    return windows
+
+
+class _XSelectionRequestEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("owner", ctypes.c_ulong),
+        ("requestor", ctypes.c_ulong),
+        ("selection", ctypes.c_ulong),
+        ("target", ctypes.c_ulong),
+        ("property", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+    ]
+
+
+class _XSelectionEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("requestor", ctypes.c_ulong),
+        ("selection", ctypes.c_ulong),
+        ("target", ctypes.c_ulong),
+        ("property", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+    ]
+
+
+class _XPropertyEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("atom", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("state", ctypes.c_int),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("xselectionrequest", _XSelectionRequestEvent),
+        ("xselection", _XSelectionEvent),
+        ("xproperty", _XPropertyEvent),
+        ("pad", ctypes.c_long * 24),
+    ]
+
+
+_X11_ERROR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_X11_ERROR_HANDLER_REF: Any = None
+_X11_LIB: ctypes.CDLL | None = None
+_X11_INIT_LOCK = threading.Lock()
+_X11_EV_PROPERTY_NOTIFY = 28
+_X11_EV_SELECTION_CLEAR = 29
+_X11_EV_SELECTION_REQUEST = 30
+_X11_EV_SELECTION_NOTIFY = 31
+_X11_PROP_NEW_VALUE = 0
+_X11_PROP_DELETE = 1
+_X11_PROP_MODE_REPLACE = 0
+_X11_PROPERTY_CHANGE_MASK = 1 << 22
+_X11_XA_ATOM = 4
+_X11_XA_INTEGER = 19
+_X11_XA_STRING = 31
+
+
+def _ignore_x11_error(_dpy: Any, _err: Any) -> int:
+    return 0
+
+
+def _load_x11() -> ctypes.CDLL | None:
+    global _X11_LIB, _X11_ERROR_HANDLER_REF
+    with _X11_INIT_LOCK:
+        if _X11_LIB is not None:
+            return _X11_LIB
+        try:
+            libname = ctypes.util.find_library("X11") or "libX11.so.6"
+            x11 = ctypes.CDLL(libname)
+        except OSError:
+            return None
+
+        x11.XInitThreads.argtypes = []
+        x11.XInitThreads.restype = ctypes.c_int
+        x11.XInitThreads()
+
+        x11.XSetErrorHandler.argtypes = [_X11_ERROR_HANDLER_TYPE]
+        x11.XSetErrorHandler.restype = ctypes.c_void_p
+        _X11_ERROR_HANDLER_REF = _X11_ERROR_HANDLER_TYPE(_ignore_x11_error)
+        x11.XSetErrorHandler(_X11_ERROR_HANDLER_REF)
+
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        x11.XDefaultScreen.restype = ctypes.c_int
+        x11.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XRootWindow.restype = ctypes.c_ulong
+        x11.XCreateSimpleWindow.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong,
+        ]
+        x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        x11.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XSetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XGetSelectionOwner.restype = ctypes.c_ulong
+        x11.XConvertSelection.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+        ]
+        x11.XChangeProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+        ]
+        x11.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+            ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        x11.XGetWindowProperty.restype = ctypes.c_int
+        x11.XDeleteProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XPending.argtypes = [ctypes.c_void_p]
+        x11.XPending.restype = ctypes.c_int
+        x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        x11.XConnectionNumber.argtypes = [ctypes.c_void_p]
+        x11.XConnectionNumber.restype = ctypes.c_int
+
+        _X11_LIB = x11
+        return x11
+
+
+def _x11_server_time(x11: ctypes.CDLL, dpy: Any, win: int, stamp_atom: int) -> int:
+    x11.XSelectInput(dpy, win, _X11_PROPERTY_CHANGE_MASK)
+    buf = ctypes.create_string_buffer(b"1", 1)
+    x11.XChangeProperty(dpy, win, stamp_atom, _X11_XA_STRING, 8, _X11_PROP_MODE_REPLACE, buf, 1)
+    x11.XFlush(dpy)
+    fd = x11.XConnectionNumber(dpy)
+    ev = _XEvent()
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        if not x11.XPending(dpy):
+            if not select.select([fd], [], [], max(0.01, deadline - time.monotonic()))[0]:
+                break
+        x11.XNextEvent(dpy, ctypes.byref(ev))
+        if ev.type == _X11_EV_PROPERTY_NOTIFY and ev.xproperty.window == win and ev.xproperty.atom == stamp_atom:
+            return int(ev.xproperty.time)
+    return 0
+
+
+class _PersistentClipboardOwner:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._wake_r: int = -1
+        self._wake_w: int = -1
+        self._ready = threading.Event()
+        self._started_ok = False
+        self._display_name: str = ""
+        self._payload: bytes = b""
+        self._generation: int = 0
+        self._owned_generation: int = 0
+        self._delivered_generation: int = 0
+        self._owned = False
+        self._own_event = threading.Event()
+        self._delivered_event = threading.Event()
+        self._sync_event = threading.Event()
+        self._want_sync = False
+
+    def _ensure_started(self) -> bool:
+        want_display = _display()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive() and self._display_name == want_display:
+                return self._started_ok
+            x11 = _load_x11()
+            if x11 is None:
+                return False
+            self._wake_r, self._wake_w = os.pipe()
+            self._ready.clear()
+            self._started_ok = False
+            self._display_name = want_display
+            self._thread = threading.Thread(
+                target=self._serve_loop,
+                args=(x11, want_display, self._wake_r),
+                name="fw-x11-clipboard",
+                daemon=True,
+            )
+            self._thread.start()
+        self._ready.wait(timeout=3.0)
+        return self._started_ok
+
+    def _wake(self) -> None:
+        if self._wake_w >= 0:
+            try:
+                os.write(self._wake_w, b"x")
+            except OSError:
+                pass
+
+    def write(self, text: str, timeout: float = 2.0) -> tuple[bool, int]:
+        if not self._ensure_started():
+            return False, 0
+        payload = text.encode("utf-8")
+        with self._lock:
+            self._payload = payload
+            self._generation += 1
+            gen = self._generation
+            self._own_event.clear()
+            self._delivered_event.clear()
+        self._wake()
+        if not self._own_event.wait(timeout=timeout):
+            return False, gen
+        with self._lock:
+            return (self._owned and self._owned_generation >= gen), gen
+
+    def wait_delivered(self, gen: int, timeout: float = 2.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if self._delivered_generation >= gen:
+                    return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._delivered_event.wait(timeout=min(remaining, 0.2))
+
+    def owned_text(self) -> str | None:
+        with self._lock:
+            alive = self._thread is not None and self._thread.is_alive()
+            if not alive or not self._owned:
+                return None
+            self._want_sync = True
+            self._sync_event.clear()
+        self._wake()
+        self._sync_event.wait(timeout=0.4)
+        with self._lock:
+            if self._owned:
+                return self._payload.decode("utf-8", "replace")
+        return None
+
+    def _serve_loop(self, x11: ctypes.CDLL, display_name: str, wake_r: int) -> None:
+        dpy = x11.XOpenDisplay(display_name.encode("utf-8"))
+        if not dpy:
+            self._ready.set()
+            return
+        win = 0
+        try:
+            root = x11.XRootWindow(dpy, x11.XDefaultScreen(dpy))
+            win = x11.XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0)
+            clipboard = x11.XInternAtom(dpy, b"CLIPBOARD", 0)
+            targets = x11.XInternAtom(dpy, b"TARGETS", 0)
+            timestamp = x11.XInternAtom(dpy, b"TIMESTAMP", 0)
+            utf8 = x11.XInternAtom(dpy, b"UTF8_STRING", 0)
+            text_utf8 = x11.XInternAtom(dpy, b"text/plain;charset=utf-8", 0)
+            text_plain = x11.XInternAtom(dpy, b"text/plain", 0)
+            incr = x11.XInternAtom(dpy, b"INCR", 0)
+            stamp_atom = x11.XInternAtom(dpy, b"FW_CLIP_STAMP", 0)
+            x_fd = x11.XConnectionNumber(dpy)
+
+            self._started_ok = True
+            self._ready.set()
+
+            applied_gen = 0
+            own_ts = 0
+            incr_transfers: dict[tuple[int, int], list[Any]] = {}
+            ev = _XEvent()
+
+            while True:
+                with self._lock:
+                    want_gen = self._generation
+                    do_sync = self._want_sync
+                    self._want_sync = False
+
+                if want_gen != applied_gen:
+                    own_ts = _x11_server_time(x11, dpy, win, stamp_atom)
+                    x11.XSetSelectionOwner(dpy, clipboard, win, own_ts)
+                    x11.XSync(dpy, 0)
+                    ok = x11.XGetSelectionOwner(dpy, clipboard) == win
+                    applied_gen = want_gen
+                    with self._lock:
+                        self._owned = ok
+                        self._owned_generation = applied_gen
+                    self._own_event.set()
+
+                if do_sync:
+                    x11.XSync(dpy, 0)
+
+                while x11.XPending(dpy):
+                    x11.XNextEvent(dpy, ctypes.byref(ev))
+                    if ev.type == _X11_EV_SELECTION_CLEAR:
+                        with self._lock:
+                            self._owned = False
+                        incr_transfers.clear()
+                    elif ev.type == _X11_EV_SELECTION_REQUEST:
+                        req = ev.xselectionrequest
+                        prop = req.property or req.target
+                        accepted = prop
+                        with self._lock:
+                            payload = self._payload
+                            cur_gen = self._generation
+                        if req.target == targets:
+                            supported = (ctypes.c_ulong * 6)(
+                                targets, timestamp, utf8, text_utf8, text_plain, _X11_XA_STRING
+                            )
+                            x11.XChangeProperty(
+                                dpy, req.requestor, prop, _X11_XA_ATOM, 32, _X11_PROP_MODE_REPLACE, supported, 6
+                            )
+                        elif req.target == timestamp:
+                            ts = (ctypes.c_ulong * 1)(own_ts)
+                            x11.XChangeProperty(
+                                dpy, req.requestor, prop, _X11_XA_INTEGER, 32, _X11_PROP_MODE_REPLACE, ts, 1
+                            )
+                        elif req.target in (utf8, text_utf8, text_plain, _X11_XA_STRING):
+                            if len(payload) <= CLIPBOARD_DIRECT_LIMIT:
+                                buf = ctypes.create_string_buffer(payload, len(payload))
+                                x11.XChangeProperty(
+                                    dpy, req.requestor, prop, req.target, 8, _X11_PROP_MODE_REPLACE, buf, len(payload)
+                                )
+                                with self._lock:
+                                    self._delivered_generation = max(self._delivered_generation, cur_gen)
+                                self._delivered_event.set()
+                            else:
+                                x11.XSelectInput(dpy, req.requestor, _X11_PROPERTY_CHANGE_MASK)
+                                sz = (ctypes.c_ulong * 1)(len(payload))
+                                x11.XChangeProperty(
+                                    dpy, req.requestor, prop, incr, 32, _X11_PROP_MODE_REPLACE, sz, 1
+                                )
+                                incr_transfers[(req.requestor, prop)] = [req.target, payload, 0, cur_gen]
+                        else:
+                            accepted = 0
+
+                        notify = _XEvent()
+                        notify.xselection.type = _X11_EV_SELECTION_NOTIFY
+                        notify.xselection.display = req.display
+                        notify.xselection.requestor = req.requestor
+                        notify.xselection.selection = req.selection
+                        notify.xselection.target = req.target
+                        notify.xselection.property = accepted
+                        notify.xselection.time = req.time
+                        x11.XSendEvent(dpy, req.requestor, 0, 0, ctypes.byref(notify))
+                        x11.XFlush(dpy)
+                    elif ev.type == _X11_EV_PROPERTY_NOTIFY and ev.xproperty.state == _X11_PROP_DELETE:
+                        key = (ev.xproperty.window, ev.xproperty.atom)
+                        transfer = incr_transfers.get(key)
+                        if transfer is None:
+                            continue
+                        target_atom, payload, offset, cur_gen = transfer
+                        if offset is None:
+                            del incr_transfers[key]
+                        else:
+                            chunk = payload[offset : offset + CLIPBOARD_INCR_CHUNK]
+                            buf = ctypes.create_string_buffer(chunk, len(chunk))
+                            x11.XChangeProperty(
+                                dpy, key[0], key[1], target_atom, 8, _X11_PROP_MODE_REPLACE, buf, len(chunk)
+                            )
+                            x11.XFlush(dpy)
+                            if chunk:
+                                transfer[2] = offset + len(chunk)
+                            else:
+                                transfer[2] = None
+                                with self._lock:
+                                    self._delivered_generation = max(self._delivered_generation, cur_gen)
+                                self._delivered_event.set()
+
+                if do_sync:
+                    ok_now = x11.XGetSelectionOwner(dpy, clipboard) == win
+                    with self._lock:
+                        self._owned = ok_now
+                    self._sync_event.set()
+
+                if not x11.XPending(dpy):
+                    rlist, _, _ = select.select([x_fd, wake_r], [], [], 1.0)
+                    if wake_r in rlist:
+                        try:
+                            os.read(wake_r, 4096)
+                        except OSError:
+                            pass
+        finally:
+            if win:
+                x11.XDestroyWindow(dpy, win)
+            x11.XCloseDisplay(dpy)
+
+
+_CLIPBOARD = _PersistentClipboardOwner()
+
+
+def _x11_clipboard_read(selection: str = "clipboard", timeout: float = 2.5) -> str:
+    sel_clean = (selection or "clipboard").lower()
+    if sel_clean not in ("clipboard", "primary"):
+        raise ValueError(f"Unsupported selection {selection!r}; expected 'clipboard' or 'primary'")
+
+    if sel_clean == "clipboard":
+        owned = _CLIPBOARD.owned_text()
+        if owned is not None:
+            return owned
+
+    x11 = _load_x11()
+    if x11 is None:
+        if shutil.which("xclip"):
+            proc = _run(["xclip", "-selection", sel_clean, "-out"], timeout=3.0)
+            return proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else ""
+        raise RuntimeError("Neither libX11.so.6 nor xclip is available for clipboard_read")
+
+    dpy = x11.XOpenDisplay(_display().encode("utf-8"))
+    if not dpy:
+        raise RuntimeError(f"Cannot open X11 display {_display()}")
+    win = 0
+    try:
+        root = x11.XRootWindow(dpy, x11.XDefaultScreen(dpy))
+        win = x11.XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0)
+        x11.XSelectInput(dpy, win, _X11_PROPERTY_CHANGE_MASK)
+        sel_atom = x11.XInternAtom(dpy, b"CLIPBOARD" if sel_clean == "clipboard" else b"PRIMARY", 0)
+        if x11.XGetSelectionOwner(dpy, sel_atom) == 0:
+            return ""
+        utf8 = x11.XInternAtom(dpy, b"UTF8_STRING", 0)
+        incr = x11.XInternAtom(dpy, b"INCR", 0)
+        prop_atom = x11.XInternAtom(dpy, b"FW_CLIP_DATA", 0)
+        stamp_atom = x11.XInternAtom(dpy, b"FW_CLIP_READ_STAMP", 0)
+        req_ts = _x11_server_time(x11, dpy, win, stamp_atom)
+        x_fd = x11.XConnectionNumber(dpy)
+
+        def _read_prop(delete_after: bool) -> tuple[int, bytes]:
+            chunks = bytearray()
+            offset_longs = 0
+            actual_type = ctypes.c_ulong(0)
+            actual_fmt = ctypes.c_int(0)
+            nitems = ctypes.c_ulong(0)
+            bytes_after = ctypes.c_ulong(0)
+            data_ptr = ctypes.c_void_p(0)
+            while True:
+                rc = x11.XGetWindowProperty(
+                    dpy, win, prop_atom, offset_longs, 16384, 0, 0,
+                    ctypes.byref(actual_type), ctypes.byref(actual_fmt),
+                    ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(data_ptr),
+                )
+                if rc != 0:
+                    break
+                if data_ptr.value and nitems.value > 0:
+                    if actual_fmt.value == 8:
+                        nbytes = nitems.value
+                    elif actual_fmt.value == 16:
+                        nbytes = nitems.value * 2
+                    else:
+                        nbytes = nitems.value * ctypes.sizeof(ctypes.c_long)
+                    chunks.extend(ctypes.string_at(data_ptr.value, nbytes))
+                    offset_longs += (nbytes + 3) // 4
+                if data_ptr.value:
+                    x11.XFree(data_ptr)
+                    data_ptr = ctypes.c_void_p(0)
+                if bytes_after.value == 0:
+                    break
+            if delete_after:
+                x11.XDeleteProperty(dpy, win, prop_atom)
+                x11.XFlush(dpy)
+            return actual_type.value, bytes(chunks)
+
+        ev = _XEvent()
+        for target_atom in (utf8, _X11_XA_STRING):
+            x11.XConvertSelection(dpy, sel_atom, target_atom, prop_atom, win, req_ts)
+            x11.XFlush(dpy)
+            deadline = time.monotonic() + timeout
+            got_prop = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if not x11.XPending(dpy):
+                    if not select.select([x_fd], [], [], remaining)[0]:
+                        break
+                x11.XNextEvent(dpy, ctypes.byref(ev))
+                if ev.type == _X11_EV_SELECTION_NOTIFY and ev.xselection.selection == sel_atom:
+                    got_prop = ev.xselection.property
+                    break
+            if got_prop == 0:
+                continue
+            actual_type, data = _read_prop(delete_after=True)
+            if actual_type != incr:
+                return data.decode("utf-8", "replace")
+            collected = bytearray()
+            incr_deadline = time.monotonic() + max(timeout, 5.0)
+            while True:
+                remaining = incr_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if not x11.XPending(dpy):
+                    if not select.select([x_fd], [], [], remaining)[0]:
+                        break
+                x11.XNextEvent(dpy, ctypes.byref(ev))
+                if (
+                    ev.type == _X11_EV_PROPERTY_NOTIFY
+                    and ev.xproperty.atom == prop_atom
+                    and ev.xproperty.state == _X11_PROP_NEW_VALUE
+                ):
+                    _, chunk = _read_prop(delete_after=True)
+                    if not chunk:
+                        break
+                    collected.extend(chunk)
+            return bytes(collected).decode("utf-8", "replace")
+        return ""
+    finally:
+        if win:
+            x11.XDestroyWindow(dpy, win)
+        x11.XCloseDisplay(dpy)
+
+
+def _normalize_key_token(tok: str) -> str:
+    raw = tok.strip()
+    if not raw:
+        raise ValueError("empty key token")
+    if raw == "+":
+        return "plus"
+    if raw == "-":
+        return "minus"
+    folded = re.sub(r"[\s_-]+", "", raw.lower())
+    if folded in KEY_ALIASES:
+        return KEY_ALIASES[folded]
+    if re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", folded):
+        return folded.upper()
+    if re.fullmatch(r"kp[0-9]", folded):
+        return f"KP_{folded[-1]}"
+    return raw
+
+
+def _normalize_key(keys: Any) -> str:
+    if isinstance(keys, list):
+        tokens = [_normalize_key_token(str(k)) for k in keys if str(k).strip()]
+        if not tokens:
+            raise ValueError("keys must be a non-empty string or array of key names")
+        return "+".join(tokens)
+    text = str(keys).strip()
+    if not text:
+        raise ValueError("keys must be a non-empty string")
+    if text == "+":
+        return "plus"
+    parts: list[str] = []
+    idx = 0
+    buf: list[str] = []
+    while idx < len(text):
+        ch = text[idx]
+        if ch == "+":
+            if buf:
+                parts.append("".join(buf))
+                buf = []
+            elif parts:
+                parts.append("+")
+            else:
+                parts.append("+")
+        else:
+            buf.append(ch)
+        idx += 1
+    if buf:
+        parts.append("".join(buf))
+    tokens = [_normalize_key_token(p) for p in parts if p.strip()]
+    if not tokens:
+        raise ValueError("keys must be a non-empty string")
+    return "+".join(tokens)
+
+
+def _sanitize_typed_text(text: str) -> str:
+    m = TRAILING_XML_TAG_RE.search(text)
+    if not m:
+        return text
+    prefix = text[: m.start()]
+    tag_names = re.findall(r"</([a-zA-Z0-9_:-]+)>", m.group(0))
+    for tag in tag_names:
+        if f"<{tag}" in prefix:
+            return text
+    return prefix
+
+
+def _image_dimensions(img_bytes: bytes, fmt: str) -> tuple[int, int] | None:
+    if fmt == "png" and len(img_bytes) >= 24 and img_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", img_bytes[16:24])
+    if fmt == "jpeg" and len(img_bytes) >= 4 and img_bytes[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(img_bytes):
+            if img_bytes[i] != 0xFF:
+                break
+            marker = img_bytes[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", img_bytes[i + 5 : i + 9])
+                return w, h
+            if i + 4 > len(img_bytes):
+                break
+            seg_len = struct.unpack(">H", img_bytes[i + 2 : i + 4])[0]
+            if seg_len < 2:
+                break
+            i += 2 + seg_len
+    return None
+
+
+def _capture_screenshot(
+    region: dict[str, Any] | None = None,
+    fmt: str | None = None,
+    quality: int = 85,
+    annotate_cursor: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    global LAST_SCREEN_HASH, LAST_CAPTURE_SCALE
+    geometry = _display_geometry()
+    width, height = geometry
+    fmt_clean = (fmt or _default_format()).lower()
+    if fmt_clean == "jpg":
+        fmt_clean = "jpeg"
+    if fmt_clean not in MIME_MAP:
+        raise ValueError(f"Unsupported format {fmt!r}; expected png, jpeg, or webp")
+    max_q = 95 if fmt_clean == "jpeg" else 100
+    quality_clamped = max(10, min(max_q, int(quality)))
+    cursor_px = _cursor_location_px()
+    active_win = _active_window()
+
+    crop_px = None
+    src_w, src_h = width, height
+    if region is not None:
+        crop_px = _to_pixel_region(region, geometry)
+        src_w, src_h = crop_px["width"], crop_px["height"]
+
+    cap_dim = _max_image_dim()
+    needs_resize = cap_dim > 0 and max(src_w, src_h) > cap_dim
+
+    if CONFIG["text_only"]:
+        meta_only: dict[str, Any] = {
+            "display": _display(),
+            "desktop_width": width,
+            "desktop_height": height,
+            "coordinate_space": _coord_space(),
+            "image_omitted": "text-only mode",
+            "cursor": _format_cursor(cursor_px, geometry),
+            "active_window": active_win,
+        }
+        if crop_px is not None:
+            meta_only["region_pixels"] = crop_px
+        return None, meta_only
+
+    cmd = ["import", "-window", "root"]
+    if crop_px is not None:
+        cmd += ["-crop", f"{crop_px['width']}x{crop_px['height']}+{crop_px['x']}+{crop_px['y']}", "+repage"]
+
+    single_pass_fmt = fmt_clean in ("png", "jpeg") and not annotate_cursor
+    if single_pass_fmt:
+        if needs_resize:
+            cmd += ["-resize", f"{cap_dim}x{cap_dim}>"]
+        if fmt_clean == "jpeg":
+            cmd += ["-quality", str(quality_clamped), "jpeg:-"]
+        else:
+            cmd.append("png:-")
+        proc = _run(cmd, timeout=5.0)
+        if proc.returncode != 0 or not proc.stdout:
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            raise RuntimeError(f"Screenshot failed: {err or f'exit {proc.returncode}'}")
+        img_bytes = proc.stdout
+    else:
+        cmd.append("png:-")
+        proc = _run(cmd, timeout=5.0)
+        if proc.returncode != 0 or not proc.stdout:
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            raise RuntimeError(f"Screenshot failed: {err or f'exit {proc.returncode}'}")
+        img_bytes = proc.stdout
+        if annotate_cursor and cursor_px is not None and shutil.which("convert"):
+            cx = cursor_px["x"] - (crop_px["x"] if crop_px else 0)
+            cy = cursor_px["y"] - (crop_px["y"] if crop_px else 0)
+            if 0 <= cx < src_w and 0 <= cy < src_h:
+                draw = (
+                    f"stroke red stroke-width 2 fill none "
+                    f"circle {cx},{cy} {cx + 8},{cy} "
+                    f"line {cx - 12},{cy} {cx + 12},{cy} "
+                    f"line {cx},{cy - 12} {cx},{cy + 12}"
+                )
+                conv_cmd = ["convert", "png:-", "-draw", draw]
+                if needs_resize:
+                    conv_cmd += ["-resize", f"{cap_dim}x{cap_dim}>"]
+                if fmt_clean == "jpeg":
+                    conv_cmd += ["-quality", str(quality_clamped), "jpeg:-"]
+                else:
+                    conv_cmd.append("png:-")
+                conv = _run(conv_cmd, timeout=10.0, input_bytes=img_bytes)
+                if conv.returncode == 0 and conv.stdout:
+                    img_bytes = conv.stdout
+                    needs_resize = False
+                    if fmt_clean == "jpeg":
+                        single_pass_fmt = True
+        if needs_resize and shutil.which("convert"):
+            conv = _run(["convert", "png:-", "-resize", f"{cap_dim}x{cap_dim}>", "png:-"], timeout=10.0, input_bytes=img_bytes)
+            if conv.returncode == 0 and conv.stdout:
+                img_bytes = conv.stdout
+        if fmt_clean == "jpeg" and not single_pass_fmt and shutil.which("convert"):
+            conv = _run(["convert", "png:-", "-quality", str(quality_clamped), "jpeg:-"], timeout=10.0, input_bytes=img_bytes)
+            if conv.returncode != 0 or not conv.stdout:
+                raise RuntimeError(f"JPEG conversion failed: {conv.stderr.decode('utf-8', 'replace').strip()}")
+            img_bytes = conv.stdout
+        elif fmt_clean == "webp":
+            if shutil.which("cwebp"):
+                conv = _run(["cwebp", "-q", str(quality_clamped), "-quiet", "-o", "-", "--", "-"], timeout=10.0, input_bytes=img_bytes)
+            elif shutil.which("convert"):
+                conv = _run(["convert", "png:-", "-quality", str(quality_clamped), "webp:-"], timeout=10.0, input_bytes=img_bytes)
+            else:
+                raise RuntimeError("Neither cwebp nor convert is available for webp encoding")
+            if conv.returncode != 0 or not conv.stdout:
+                raise RuntimeError(f"WebP conversion failed: {conv.stderr.decode('utf-8', 'replace').strip()}")
+            img_bytes = conv.stdout
+
+    dims = _image_dimensions(img_bytes, fmt_clean)
+    if crop_px is None:
+        if dims and dims[0] > 0 and dims[1] > 0:
+            img_w, img_h = dims
+            LAST_CAPTURE_SCALE = (width / img_w, height / img_h)
+        else:
+            img_w, img_h = width, height
+            LAST_CAPTURE_SCALE = (1.0, 1.0)
+    else:
+        img_w, img_h = dims if dims else (src_w, src_h)
+
+    screen_hash = hashlib.sha256(img_bytes).hexdigest()[:16]
+    screen_changed = (LAST_SCREEN_HASH is None) or (screen_hash != LAST_SCREEN_HASH)
+    if crop_px is None:
+        LAST_SCREEN_HASH = screen_hash
+
+    image_block = {
+        "type": "image",
+        "data": base64.b64encode(img_bytes).decode("ascii"),
+        "mimeType": MIME_MAP[fmt_clean],
+    }
+    meta: dict[str, Any] = {
+        "display": _display(),
+        "desktop_width": width,
+        "desktop_height": height,
+        "image_width": img_w,
+        "image_height": img_h,
+        "coordinate_space": _coord_space(),
+        "format": fmt_clean,
+        "bytes": len(img_bytes),
+        "screen_changed": screen_changed,
+        "cursor": _format_cursor(cursor_px, geometry),
+        "active_window": active_win,
+    }
+    if crop_px is None and LAST_CAPTURE_SCALE != (1.0, 1.0):
+        meta["scale_x"] = round(LAST_CAPTURE_SCALE[0], 4)
+        meta["scale_y"] = round(LAST_CAPTURE_SCALE[1], 4)
+    if crop_px is not None:
+        meta["region_pixels"] = crop_px
+    return image_block, meta
+
+
+def _sleep_ms(wait_ms: int) -> None:
+    clamped = max(0, min(30000, int(wait_ms)))
+    if clamped > 0:
+        time.sleep(clamped / 1000.0)
+
+
+def _with_optional_screenshot(payload: dict[str, Any], return_screenshot: bool) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    image_block = None
+    if return_screenshot:
+        image_block, meta = _capture_screenshot()
+        payload["screenshot"] = meta
+        if not meta.get("screen_changed", True):
+            payload["note"] = "no visual change since previous screenshot"
+    content.append({"type": "text", "text": json.dumps(payload, ensure_ascii=False)})
+    if image_block is not None:
+        content.append(image_block)
+    return content
+
+
+def _clear_modifiers_flag() -> list[str]:
+    return [] if HELD_KEYS else ["--clearmodifiers"]
+
+
+def _type_text(text: str, delay_ms: int) -> str:
+    if not text:
+        return "noop"
+    use_clipboard = (not text.isascii()) or ("\n" in text) or (len(text) > 200)
+    if use_clipboard:
+        prev_clip: str | None = None
+        try:
+            prev_clip = _x11_clipboard_read("clipboard", timeout=0.4)
+        except Exception:
+            prev_clip = None
+        ok, gen = _CLIPBOARD.write(text)
+        if ok:
+            paste_key = "ctrl+shift+v" if _active_window_is_terminal() else "ctrl+v"
+            _xdotool_checked(["key", *_clear_modifiers_flag(), paste_key])
+            delivered = _CLIPBOARD.wait_delivered(gen, timeout=2.0)
+            time.sleep(0.20 if delivered else 0.10)
+            if prev_clip is not None and prev_clip != text:
+                try:
+                    _CLIPBOARD.write(prev_clip, timeout=0.5)
+                except Exception:
+                    pass
+            return "x11-clipboard-paste"
+        if shutil.which("xclip"):
+            clip = subprocess.Popen(
+                ["xclip", "-selection", "clipboard", "-in"],
+                env=_xenv(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            assert clip.stdin is not None
+            clip.stdin.write(text.encode("utf-8"))
+            clip.stdin.close()
+            clip.wait(timeout=3.0)
+            paste_key = "ctrl+shift+v" if _active_window_is_terminal() else "ctrl+v"
+            _xdotool_checked(["key", *_clear_modifiers_flag(), paste_key])
+            return "xclip-paste"
+    lines = text.split("\n")
+    clamped_delay = max(0, min(200, int(delay_ms)))
+    for idx, segment in enumerate(lines):
+        if segment:
+            seg_timeout = max(15.0, len(segment) * max(clamped_delay, 25) / 1000.0 + 10.0)
+            _xdotool_checked(
+                ["type", *_clear_modifiers_flag(), "--delay", str(clamped_delay), "--", segment],
+                timeout=seg_timeout,
+            )
+        if idx < len(lines) - 1:
+            _xdotool_checked(["key", *_clear_modifiers_flag(), "Return"])
+    return "xdotool-type"
+
+
+def _resolve_modifiers(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [p for p in re.split(r"[+,\s]+", raw) if p]
+    if not isinstance(raw, list):
+        raise ValueError("modifiers must be an array of strings")
+    result: list[str] = []
+    for mod in raw:
+        key = MODIFIER_KEY_MAP.get(str(mod).strip().lower())
+        if not key:
+            raise ValueError(f"Unknown modifier {mod!r}; expected one of ctrl, alt, shift, super")
+        result.append(key)
+    return result
+
+
+def _coerce_bool(val: Any, name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no"):
+            return False
+    if isinstance(val, (int, float)) and val in (0, 1):
+        return bool(val)
+    raise ValueError(f"Invalid boolean for {name!r}: {val!r}")
+
+
+def _coerce_int(val: Any, name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid integer for {name!r}: {val!r}")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float) and math.isfinite(val):
+        return round(val)
+    if isinstance(val, str):
+        try:
+            f = float(val.strip())
+            if math.isfinite(f):
+                return round(f)
+        except ValueError:
+            pass
+    raise ValueError(f"Invalid integer for {name!r}: {val!r}")
+
+
+def _coerce_float(val: Any, name: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid number for {name!r}: {val!r}")
+    if isinstance(val, (int, float)) and math.isfinite(float(val)):
+        return float(val)
+    if isinstance(val, str):
+        try:
+            f = float(val.strip())
+            if math.isfinite(f):
+                return f
+        except ValueError:
+            pass
+    raise ValueError(f"Invalid number for {name!r}: {val!r}")
+
+
+def _require(args: dict[str, Any], key: str) -> Any:
+    if key not in args or args[key] is None:
+        raise ValueError(f"missing required argument {key!r}")
+    return args[key]
+
+
+def _normalize_aliases(name: str, raw_args: Any) -> dict[str, Any]:
+    if raw_args is None:
+        return {}
+    if not isinstance(raw_args, dict):
+        raise ValueError("arguments must be a JSON object")
+    args = {k: v for k, v in raw_args.items() if k not in HARNESS_WRAPPER_KEYS}
+
+    if "coordinate" in args and "x" not in args and "y" not in args:
+        coord = args.pop("coordinate")
+        if isinstance(coord, (list, tuple)) and len(coord) == 2:
+            args["x"], args["y"] = coord[0], coord[1]
+
+    if name == "desktop_drag":
+        for src_a, src_b, dst_a, dst_b in (
+            ("from_x", "from_y", "x1", "y1"),
+            ("start_x", "start_y", "x1", "y1"),
+            ("to_x", "to_y", "x2", "y2"),
+            ("end_x", "end_y", "x2", "y2"),
+        ):
+            if src_a in args and dst_a not in args:
+                args[dst_a] = args.pop(src_a)
+            if src_b in args and dst_b not in args:
+                args[dst_b] = args.pop(src_b)
+        if "start_coordinate" in args and "x1" not in args and "y1" not in args:
+            sc = args.pop("start_coordinate")
+            if isinstance(sc, (list, tuple)) and len(sc) == 2:
+                args["x1"], args["y1"] = sc[0], sc[1]
+        if "end_coordinate" in args and "x2" not in args and "y2" not in args:
+            ec = args.pop("end_coordinate")
+            if isinstance(ec, (list, tuple)) and len(ec) == 2:
+                args["x2"], args["y2"] = ec[0], ec[1]
+
+    if name == "desktop_scroll":
+        if "amount" in args and "clicks" not in args:
+            args["clicks"] = args.pop("amount")
+        for dx_key, dy_key in (("dx", "dy"), ("scroll_x", "scroll_y")):
+            dx = args.pop(dx_key, None)
+            dy = args.pop(dy_key, None)
+            if dy is not None and "direction" not in args:
+                val = _coerce_float(dy, dy_key)
+                if val != 0:
+                    args["direction"] = "down" if val > 0 else "up"
+                    if "clicks" not in args:
+                        args["clicks"] = max(1, round(abs(val) / 100) if abs(val) > 50 else round(abs(val)))
+            elif dx is not None and "direction" not in args:
+                val = _coerce_float(dx, dx_key)
+                if val != 0:
+                    args["direction"] = "right" if val > 0 else "left"
+                    if "clicks" not in args:
+                        args["clicks"] = max(1, round(abs(val) / 100) if abs(val) > 50 else round(abs(val)))
+
+    if name == "desktop_key" and "key" in args and "keys" not in args:
+        args["keys"] = args.pop("key")
+
+    if name == "desktop_click" and "count" in args and "clicks" not in args:
+        args["clicks"] = args.pop("count")
+
+    if name == "desktop_batch" and "actions" in args and "steps" not in args:
+        args["steps"] = args.pop("actions")
+
+    if name == "desktop_wait" and "ms" not in args:
+        if "duration_ms" in args:
+            args["ms"] = args.pop("duration_ms")
+        elif "duration" in args:
+            args["ms"] = round(_coerce_float(args.pop("duration"), "duration") * 1000)
+        elif "seconds" in args:
+            args["ms"] = round(_coerce_float(args.pop("seconds"), "seconds") * 1000)
+
+    allowed = TOOL_PARAM_NAMES.get(name)
+    if allowed is not None:
+        unknown = sorted(k for k in args if k not in allowed)
+        if unknown:
+            raise ValueError(
+                f"unknown argument(s) {unknown} for {name}; accepted arguments: {sorted(allowed)}"
+            )
+    for req_key in TOOL_REQUIRED_PARAMS.get(name, ()):
+        if req_key not in args or args[req_key] is None:
+            raise ValueError(f"missing required argument {req_key!r} for {name}")
+    return args
+
+
+def _handle_tool(name: str, raw_args: dict[str, Any]) -> list[dict[str, Any]]:
+    if name not in TOOL_PARAM_NAMES:
+        raise UnknownToolError(f"Unknown tool: {name}")
+    args = _normalize_aliases(name, raw_args)
+
+    if name == "desktop_screenshot":
+        _ensure_wm()
+        image_block, meta = _capture_screenshot(
+            region=args.get("region"),
+            fmt=args.get("format"),
+            quality=_coerce_int(args.get("quality", 85), "quality"),
+            annotate_cursor=_coerce_bool(args.get("annotate_cursor", False), "annotate_cursor"),
+        )
+        out: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(meta, ensure_ascii=False)}]
+        if image_block is not None:
+            out.append(image_block)
+        return out
+
+    if name == "desktop_click":
+        _ensure_wm()
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}; expected left, middle, or right")
+        clicks = max(1, min(3, _coerce_int(args.get("clicks", 1), "clicks")))
+        modifiers = _resolve_modifiers(args.get("modifiers"))
+        cmd: list[str] = []
+        moved: tuple[int, int] | None = None
+        if "x" in args or "y" in args:
+            px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+            cmd += ["mousemove", str(px), str(py), "sleep", "0.025"]
+            moved = (px, py)
+        for mod in modifiers:
+            cmd += ["keydown", mod]
+        if clicks == 1:
+            cmd += ["click", BUTTON_MAP[button_name]]
+        else:
+            cmd += ["click", "--repeat", str(clicks), "--delay", "80", BUTTON_MAP[button_name]]
+        for mod in reversed(modifiers):
+            cmd += ["keyup", mod]
+        try:
+            _xdotool_checked(cmd)
+        except Exception:
+            if modifiers:
+                _release_held_inputs(buttons=set(), keys=set(modifiers))
+            raise
+        _sleep_ms(_coerce_int(args.get("wait_ms", 150), "wait_ms"))
+        payload: dict[str, Any] = {"action": "click", "button": button_name, "clicks": clicks}
+        if moved is not None:
+            payload["x"], payload["y"] = moved
+        return _with_optional_screenshot(payload, _coerce_bool(args.get("return_screenshot", True), "return_screenshot"))
+
+    if name == "desktop_move":
+        _ensure_wm()
+        px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+        _xdotool_checked(["mousemove", str(px), str(py)])
+        _sleep_ms(_coerce_int(args.get("wait_ms", 100), "wait_ms"))
+        return _with_optional_screenshot(
+            {"action": "move", "x": px, "y": py},
+            _coerce_bool(args.get("return_screenshot", False), "return_screenshot"),
+        )
+
+    if name == "desktop_drag":
+        _ensure_wm()
+        geom = _display_geometry()
+        x1, y1 = _to_pixel_xy(_coerce_float(_require(args, "x1"), "x1"), _coerce_float(_require(args, "y1"), "y1"), geom)
+        x2, y2 = _to_pixel_xy(_coerce_float(_require(args, "x2"), "x2"), _coerce_float(_require(args, "y2"), "y2"), geom)
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}; expected left, middle, or right")
+        btn = BUTTON_MAP[button_name]
+        steps = max(1, min(40, _coerce_int(args.get("steps", 10), "steps")))
+        duration_ms = max(0, min(5000, _coerce_int(args.get("duration_ms", 200), "duration_ms")))
+        step_sleep = (duration_ms / 1000.0) / steps if steps > 0 else 0.0
+        cmd = ["mousemove", str(x1), str(y1), "sleep", "0.025", "mousedown", btn, "sleep", f"{max(0.04, step_sleep):.3f}"]
+        for i in range(1, steps + 1):
+            t = i / steps
+            s = t * t * (3.0 - 2.0 * t)
+            ix = round(x1 + (x2 - x1) * s)
+            iy = round(y1 + (y2 - y1) * s)
+            cmd += ["mousemove", str(ix), str(iy)]
+            if step_sleep > 0:
+                cmd += ["sleep", f"{step_sleep:.3f}"]
+        cmd += ["sleep", "0.045", "mouseup", btn]
+        try:
+            _xdotool_checked(cmd, timeout=max(15.0, duration_ms / 1000.0 + 10.0))
+        except Exception:
+            _release_held_inputs(buttons={btn}, keys=set())
+            raise
+        _sleep_ms(_coerce_int(args.get("wait_ms", 200), "wait_ms"))
+        return _with_optional_screenshot(
+            {"action": "drag", "from": [x1, y1], "to": [x2, y2], "button": button_name, "steps": steps},
+            _coerce_bool(args.get("return_screenshot", True), "return_screenshot"),
+        )
+
+    if name == "desktop_mouse_down":
+        _ensure_wm()
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}; expected left, middle, or right")
+        btn = BUTTON_MAP[button_name]
+        cmd = []
+        moved = None
+        if "x" in args or "y" in args:
+            px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+            cmd += ["mousemove", str(px), str(py)]
+            moved = (px, py)
+        cmd += ["mousedown", btn]
+        _xdotool_checked(cmd)
+        HELD_BUTTONS.add(btn)
+        _sleep_ms(_coerce_int(args.get("wait_ms", 50), "wait_ms"))
+        payload = {"action": "mouse_down", "button": button_name}
+        if moved is not None:
+            payload["x"], payload["y"] = moved
+        return _with_optional_screenshot(payload, _coerce_bool(args.get("return_screenshot", False), "return_screenshot"))
+
+    if name == "desktop_mouse_up":
+        _ensure_wm()
+        button_name = str(args.get("button", "left")).lower()
+        if button_name not in BUTTON_MAP:
+            raise ValueError(f"Unknown button {button_name!r}; expected left, middle, or right")
+        btn = BUTTON_MAP[button_name]
+        cmd = []
+        moved = None
+        if "x" in args or "y" in args:
+            px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+            cmd += ["mousemove", str(px), str(py)]
+            moved = (px, py)
+        cmd += ["mouseup", btn]
+        _xdotool_checked(cmd)
+        HELD_BUTTONS.discard(btn)
+        _sleep_ms(_coerce_int(args.get("wait_ms", 100), "wait_ms"))
+        payload = {"action": "mouse_up", "button": button_name}
+        if moved is not None:
+            payload["x"], payload["y"] = moved
+        return _with_optional_screenshot(payload, _coerce_bool(args.get("return_screenshot", True), "return_screenshot"))
+
+    if name == "desktop_scroll":
+        _ensure_wm()
+        direction = str(args.get("direction", "down")).lower()
+        if direction not in SCROLL_MAP:
+            raise ValueError(f"Unknown direction {direction!r}; expected up, down, left, or right")
+        clicks = max(1, min(50, _coerce_int(args.get("clicks", 3), "clicks")))
+        modifiers = _resolve_modifiers(args.get("modifiers"))
+        cmd = []
+        moved = None
+        if "x" in args or "y" in args:
+            px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+            cmd += ["mousemove", str(px), str(py)]
+            moved = (px, py)
+        for mod in modifiers:
+            cmd += ["keydown", mod]
+        cmd += ["click", "--repeat", str(clicks), "--delay", "40", SCROLL_MAP[direction]]
+        for mod in reversed(modifiers):
+            cmd += ["keyup", mod]
+        try:
+            _xdotool_checked(cmd)
+        except Exception:
+            if modifiers:
+                _release_held_inputs(buttons=set(), keys=set(modifiers))
+            raise
+        _sleep_ms(_coerce_int(args.get("wait_ms", 150), "wait_ms"))
+        payload = {"action": "scroll", "direction": direction, "clicks": clicks}
+        if moved is not None:
+            payload["x"], payload["y"] = moved
+        return _with_optional_screenshot(payload, _coerce_bool(args.get("return_screenshot", True), "return_screenshot"))
+
+    if name == "desktop_type":
+        _ensure_wm()
+        text = str(_require(args, "text"))
+        if not _coerce_bool(args.get("literal", False), "literal"):
+            text = _sanitize_typed_text(text)
+        if "x" in args or "y" in args:
+            px, py = _to_pixel_xy(_coerce_float(_require(args, "x"), "x"), _coerce_float(_require(args, "y"), "y"))
+            _xdotool_checked(["mousemove", str(px), str(py), "sleep", "0.025", "click", "1"])
+            time.sleep(0.05)
+        clear_first = _coerce_bool(args.get("clear_first", False), "clear_first")
+        if clear_first:
+            if _active_window_is_terminal():
+                _xdotool_checked(["key", *_clear_modifiers_flag(), "ctrl+e", "ctrl+u"])
+            else:
+                _xdotool_checked(["key", *_clear_modifiers_flag(), "ctrl+a", "BackSpace"])
+            time.sleep(0.05)
+        method = _type_text(text, _coerce_int(args.get("delay_ms", 12), "delay_ms"))
+        press_enter = _coerce_bool(args.get("press_enter", False), "press_enter")
+        if press_enter:
+            _xdotool_checked(["key", *_clear_modifiers_flag(), "Return"])
+        _sleep_ms(_coerce_int(args.get("wait_ms", 150), "wait_ms"))
+        return _with_optional_screenshot(
+            {
+                "action": "type",
+                "length": len(text),
+                "method": method,
+                "clear_first": clear_first,
+                "press_enter": press_enter,
+            },
+            _coerce_bool(args.get("return_screenshot", True), "return_screenshot"),
+        )
+
+    if name == "desktop_key":
+        _ensure_wm()
+        normalized = _normalize_key(_require(args, "keys"))
+        action = str(args.get("action", "press")).lower()
+        if action not in ("press", "down", "up"):
+            raise ValueError(f"Unknown key action {action!r}; expected press, down, or up")
+        repeat = max(1, min(50, _coerce_int(args.get("repeat", 1), "repeat")))
+        hold_ms = max(0, min(10000, _coerce_int(args.get("hold_ms", 0), "hold_ms")))
+        if action == "down":
+            _xdotool_checked(["keydown", normalized])
+            HELD_KEYS.add(normalized)
+        elif action == "up":
+            _xdotool_checked(["keyup", normalized])
+            HELD_KEYS.discard(normalized)
+        elif hold_ms > 0:
+            try:
+                _xdotool_checked(
+                    ["keydown", normalized, "sleep", f"{hold_ms / 1000.0:.3f}", "keyup", normalized],
+                    timeout=max(15.0, hold_ms / 1000.0 + 10.0),
+                )
+            except Exception:
+                _release_held_inputs(buttons=set(), keys={normalized})
+                raise
+        elif repeat == 1:
+            _xdotool_checked(["key", *_clear_modifiers_flag(), normalized])
+        else:
+            _xdotool_checked(["key", *_clear_modifiers_flag(), "--repeat", str(repeat), "--delay", "40", normalized])
+        _sleep_ms(_coerce_int(args.get("wait_ms", 150), "wait_ms"))
+        return _with_optional_screenshot(
+            {"action": f"key_{action}", "keys": normalized, "repeat": repeat, "hold_ms": hold_ms},
+            _coerce_bool(args.get("return_screenshot", True), "return_screenshot"),
+        )
+
+    if name == "desktop_clipboard_read":
+        _ensure_wm()
+        selection = str(args.get("selection", "clipboard")).lower()
+        text = _x11_clipboard_read(selection=selection)
+        return [{"type": "text", "text": json.dumps({"selection": selection, "length": len(text), "text": text}, ensure_ascii=False)}]
+
+    if name == "desktop_clipboard_write":
+        _ensure_wm()
+        text = str(_require(args, "text"))
+        ok, _ = _CLIPBOARD.write(text)
+        if not ok:
+            raise RuntimeError("Failed to acquire X11 CLIPBOARD ownership")
+        return [{"type": "text", "text": json.dumps({"action": "clipboard_write", "length": len(text), "ok": True}, ensure_ascii=False)}]
+
+    if name == "desktop_windows":
+        windows = _list_windows()
+        width, height = _display_geometry()
+        payload = {
+            "display": _display(),
+            "desktop_width": width,
+            "desktop_height": height,
+            "coordinate_space": _coord_space(),
+            "active_window": _active_window(),
+            "windows": windows,
+        }
+        return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+
+    if name == "desktop_focus":
+        windows = _list_windows()
+        target_id = args.get("window_id")
+        title_query = args.get("title")
+        class_query = args.get("wm_class")
+        win_action = str(args.get("action", "focus")).lower()
+        if win_action not in ("focus", "close", "minimize"):
+            raise ValueError(f"Unknown window action {win_action!r}; expected focus, close, or minimize")
+        matched = None
+        if target_id is not None and str(target_id).strip():
+            try:
+                norm_hex = f"0x{int(str(target_id).strip(), 0):08x}"
+            except ValueError:
+                norm_hex = str(target_id).strip().lower()
+            matched = next((w for w in windows if w["id"].lower() == norm_hex.lower()), None)
+            wid = matched["id"] if matched else norm_hex
+        elif title_query:
+            q = str(title_query).lower()
+            matched = next((w for w in windows if q in w["title"].lower()), None)
+            if matched is None:
+                raise RuntimeError(f"No window title matching {title_query!r}; open windows: {[w['title'] for w in windows]}")
+            wid = matched["id"]
+        elif class_query:
+            q = str(class_query).lower()
+            matched = next((w for w in windows if q in w["wm_class"].lower()), None)
+            if matched is None:
+                raise RuntimeError(f"No window wm_class matching {class_query!r}; open windows: {[w['wm_class'] for w in windows]}")
+            wid = matched["id"]
+        else:
+            raise ValueError("Provide window_id, title, or wm_class")
+
+        wid_dec = str(int(wid, 16)) if wid.lower().startswith("0x") else wid
+        if win_action == "close":
+            _run(["wmctrl", "-i", "-c", wid], timeout=5.0)
+        elif win_action == "minimize":
+            _run(["xdotool", "windowminimize", wid_dec], timeout=5.0)
+        else:
+            active_now = _active_window_id_raw()
+            already_active = active_now is not None and f"0x{int(active_now):08x}" == wid.lower()
+            if not already_active:
+                proc = _run(["xdotool", "windowactivate", "--sync", wid_dec], timeout=5.0)
+                if proc.returncode != 0:
+                    proc2 = _run(["wmctrl", "-i", "-a", wid], timeout=5.0)
+                    if proc2.returncode != 0:
+                        raise RuntimeError(f"focus failed for {wid}: {proc2.stderr.decode('utf-8', 'replace').strip()}")
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline:
+                    cur = _active_window_id_raw()
+                    if cur is not None and f"0x{int(cur):08x}" == wid.lower():
+                        break
+                    time.sleep(0.05)
+
+            frame = args.get("frame")
+            if frame is not None:
+                geom = _display_geometry()
+                box = _to_pixel_region(frame, geom)
+                _run(["wmctrl", "-i", "-r", wid, "-b", "remove,maximized_vert,maximized_horz"], timeout=5.0)
+                time.sleep(0.08)
+                _run(
+                    ["wmctrl", "-i", "-r", wid, "-e", f"10,{box['x']},{box['y']},{box['width']},{box['height']}"],
+                    timeout=5.0,
+                )
+            elif _coerce_bool(args.get("maximize", False), "maximize"):
+                _run(["wmctrl", "-i", "-r", wid, "-b", "add,maximized_vert,maximized_horz"], timeout=5.0)
+
+        _sleep_ms(_coerce_int(args.get("wait_ms", 150), "wait_ms"))
+        return _with_optional_screenshot(
+            {"action": win_action, "window": matched or {"id": wid}},
+            _coerce_bool(args.get("return_screenshot", True), "return_screenshot"),
+        )
+
+    if name == "desktop_batch":
+        _ensure_wm()
+        raw_steps = args.get("steps")
+        if not isinstance(raw_steps, list) or not raw_steps:
+            raise ValueError("steps must be a non-empty array of 1..32 actions")
+        if len(raw_steps) > 32:
+            raise ValueError("steps cannot exceed 32 actions in one batch")
+        stop_on_error = _coerce_bool(args.get("stop_on_error", True), "stop_on_error")
+        step_delay = max(0, min(2000, _coerce_int(args.get("delay_ms", 0), "delay_ms")))
+        want_shot = _coerce_bool(args.get("return_screenshot", True), "return_screenshot")
+        results: list[dict[str, Any]] = []
+        failed_step: int | None = None
+        folded_shot_args: dict[str, Any] | None = None
+        deadline = time.monotonic() + BATCH_WALL_BUDGET_SEC
+
+        for idx, raw_step in enumerate(raw_steps):
+            if time.monotonic() > deadline:
+                failed_step = idx
+                results.append({"step": idx, "tool": "batch", "ok": False, "error": "batch wall-clock budget (60s) exceeded"})
+                break
+            try:
+                if not isinstance(raw_step, dict):
+                    raise ValueError(f"step[{idx}] must be an object")
+                tool_key = next((k for k in ("tool", "action", "type") if k in raw_step), None)
+                if tool_key is not None:
+                    raw_tool = str(raw_step.get(tool_key) or "").strip()
+                    if isinstance(raw_step.get("args"), dict):
+                        step_args = dict(raw_step["args"])
+                    else:
+                        step_args = {k: v for k, v in raw_step.items() if k != tool_key}
+                elif len(raw_step) == 1:
+                    raw_tool, inner = next(iter(raw_step.items()))
+                    step_args = dict(inner) if isinstance(inner, dict) else {}
+                else:
+                    raise ValueError(f"step[{idx}] must include 'tool' or a single {{tool: args}} entry")
+
+                resolved = BATCH_TOOL_ALIASES.get(raw_tool, raw_tool)
+                if resolved == "desktop_batch" or resolved not in TOOL_PARAM_NAMES:
+                    raise ValueError(f"step[{idx}] unsupported tool {raw_tool!r}")
+
+                if resolved == "desktop_screenshot" and idx == len(raw_steps) - 1 and want_shot:
+                    folded_shot_args = step_args
+                    results.append({"step": idx, "tool": resolved, "ok": True, "folded_into_final_screenshot": True})
+                    continue
+
+                if resolved not in ("desktop_screenshot", "desktop_windows", "desktop_clipboard_read", "desktop_clipboard_write"):
+                    step_args["return_screenshot"] = False
+                out = _handle_tool(resolved, step_args)
+                text_parts = [b["text"] for b in out if b.get("type") == "text"]
+                parsed = json.loads(text_parts[-1]) if text_parts else {}
+                results.append({"step": idx, "tool": resolved, "ok": True, "result": parsed})
+                if step_delay > 0 and idx < len(raw_steps) - 1:
+                    _sleep_ms(step_delay)
+            except Exception as exc:
+                failed_step = idx
+                results.append({"step": idx, "tool": str(raw_step.get("tool", "?")) if isinstance(raw_step, dict) else "?", "ok": False, "error": str(exc)})
+                if stop_on_error:
+                    break
+
+        payload: dict[str, Any] = {
+            "action": "batch",
+            "completed": len(results),
+            "requested": len(raw_steps),
+            "ok": failed_step is None,
+            "steps": results,
+        }
+        if failed_step is not None:
+            payload["failed_step"] = failed_step
+        if want_shot:
+            sargs = _normalize_aliases("desktop_screenshot", folded_shot_args or {})
+            image_block, meta = _capture_screenshot(
+                region=sargs.get("region"),
+                fmt=sargs.get("format"),
+                quality=_coerce_int(sargs.get("quality", 85), "quality"),
+                annotate_cursor=_coerce_bool(sargs.get("annotate_cursor", False), "annotate_cursor"),
+            )
+            payload["screenshot"] = meta
+            if not meta.get("screen_changed", True):
+                payload["note"] = "no visual change since previous screenshot"
+            out_blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+            if image_block is not None:
+                out_blocks.append(image_block)
+            return out_blocks
+        return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+
+    if name == "desktop_wait":
+        ms = max(0, min(30000, _coerce_int(args.get("ms", 1000), "ms")))
+        _sleep_ms(ms)
+        return _with_optional_screenshot(
+            {"action": "wait", "ms": ms},
+            _coerce_bool(args.get("return_screenshot", True), "return_screenshot"),
+        )
+
+    raise UnknownToolError(f"Unknown tool: {name}")
+
+
+def _coord_hint() -> str:
+    if _coord_space() == "normalized":
+        return "normalized [0, 1000] desktop coordinates"
+    return "screenshot pixel coordinates"
+
+
+def _build_instructions() -> str:
+    return (
+        f"Linux X11 Desktop MCP ({_coord_hint()}). "
+        "Start with desktop_screenshot or desktop_windows. "
+        "Prefer desktop_batch to chain deterministic multi-step GUI actions (click -> type -> drag -> click) in ONE call with ONE final screenshot. "
+        "desktop_type automatically uses X11 clipboard paste for non-ASCII (CJK/Unicode), multiline, or >200-char text (Ctrl+Shift+V in terminals, Ctrl+V elsewhere) while preserving your clipboard, and supports clear_first=true. "
+        "Use desktop_clipboard_read after ctrl+a/ctrl+c to extract exact text without OCR errors. "
+        "desktop_drag uses smooth interpolated steps (works for HTML5 drag-and-drop and sliders). "
+        "Use desktop_focus (by title, wm_class, or window_id, with maximize or frame) to switch or tile windows."
+    )
+
+
+def _build_tools() -> list[dict[str, Any]]:
+    ch = _coord_hint()
+    all_tools = [
+        {
+            "name": "desktop_screenshot",
+            "description": f"Capture the X11 desktop (or a cropped region in {ch}) and return metadata plus image.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "object",
+                        "description": f"Optional crop box in {ch}: {{x, y, width, height}}.",
+                        "properties": {
+                            "x": {"type": "number", "description": "Left edge."},
+                            "y": {"type": "number", "description": "Top edge."},
+                            "width": {"type": "number", "description": "Box width."},
+                            "height": {"type": "number", "description": "Box height."},
+                        },
+                        "required": ["x", "y", "width", "height"],
+                    },
+                    "format": {"type": "string", "enum": ["png", "jpeg", "webp"], "default": _default_format(), "description": "Image format."},
+                    "quality": {"type": "integer", "minimum": 10, "maximum": 100, "default": 85, "description": "Compression quality (JPEG capped at 95)."},
+                    "annotate_cursor": {"type": "boolean", "default": False, "description": "Draw red crosshair at cursor."},
+                },
+            },
+        },
+        {
+            "name": "desktop_click",
+            "description": f"Click at {ch} (x, y), or current cursor if omitted. Returns screenshot by default.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": f"Horizontal coordinate in {ch}."},
+                    "y": {"type": "number", "description": f"Vertical coordinate in {ch}."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left", "description": "Mouse button."},
+                    "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "Click count (1-3)."},
+                    "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Held modifier keys (ctrl, shift, alt, super)."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 150, "description": "Post-action settle wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+            },
+        },
+        {
+            "name": "desktop_move",
+            "description": f"Move pointer to {ch} (x, y) without clicking (hover menus/tooltips/custom drags).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": f"Horizontal coordinate in {ch}."},
+                    "y": {"type": "number", "description": f"Vertical coordinate in {ch}."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 100, "description": "Post-move wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": False, "description": "Include updated screenshot."},
+                },
+                "required": ["x", "y"],
+            },
+        },
+        {
+            "name": "desktop_drag",
+            "description": f"Smoothly drag from (x1, y1) to (x2, y2) in {ch} (reliable for HTML5 DnD, sliders, scrollbars).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x1": {"type": "number", "description": "Start X."},
+                    "y1": {"type": "number", "description": "Start Y."},
+                    "x2": {"type": "number", "description": "End X."},
+                    "y2": {"type": "number", "description": "End Y."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left", "description": "Mouse button held."},
+                    "steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 10, "description": "Interpolated move steps."},
+                    "duration_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 200, "description": "Drag duration in ms."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 200, "description": "Post-drag wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+                "required": ["x1", "y1", "x2", "y2"],
+            },
+        },
+        {
+            "name": "desktop_mouse_down",
+            "description": f"Press and hold a mouse button (optionally moving to (x, y) in {ch} first).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": f"Optional X in {ch}."},
+                    "y": {"type": "number", "description": f"Optional Y in {ch}."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left", "description": "Mouse button."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 50, "description": "Wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": False, "description": "Include updated screenshot."},
+                },
+            },
+        },
+        {
+            "name": "desktop_mouse_up",
+            "description": f"Release a held mouse button (optionally moving to (x, y) in {ch} first).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": f"Optional X in {ch}."},
+                    "y": {"type": "number", "description": f"Optional Y in {ch}."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left", "description": "Mouse button."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 100, "description": "Wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+            },
+        },
+        {
+            "name": "desktop_scroll",
+            "description": f"Scroll at {ch} (x, y) (or current cursor) by wheel notches. Pass modifiers=['ctrl'] to zoom.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": f"Optional X in {ch}."},
+                    "y": {"type": "number", "description": f"Optional Y in {ch}."},
+                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down", "description": "Scroll direction."},
+                    "clicks": {"type": "integer", "minimum": 1, "maximum": 50, "default": 3, "description": "Number of wheel notches."},
+                    "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Held modifiers (e.g. ['ctrl'])."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 150, "description": "Post-scroll wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+            },
+        },
+        {
+            "name": "desktop_type",
+            "description": f"Type text (auto-uses X11 clipboard paste for CJK/Unicode/multiline/>200 chars; Ctrl+Shift+V in terminals). Optional (x, y) in {ch} clicks first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Literal UTF-8 text to enter."},
+                    "x": {"type": "number", "description": f"Optional X in {ch} to click before typing."},
+                    "y": {"type": "number", "description": f"Optional Y in {ch} to click before typing."},
+                    "clear_first": {"type": "boolean", "default": False, "description": "Clear existing field/line first."},
+                    "literal": {"type": "boolean", "default": False, "description": "Keep trailing XML-like closing tags verbatim."},
+                    "delay_ms": {"type": "integer", "minimum": 0, "maximum": 200, "default": 12, "description": "Per-keystroke delay in ms for ASCII."},
+                    "press_enter": {"type": "boolean", "default": False, "description": "Press Return afterwards."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 150, "description": "Post-type wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+                "required": ["text"],
+            },
+        },
+        {
+            "name": "desktop_key",
+            "description": "Press, hold, or release a key or shortcut chord (e.g. 'Return', 'ctrl+s', 'ctrl++', 'alt+F4').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "string", "description": "Key or '+'-joined chord (e.g. 'ctrl+c', 'Page_Down')."},
+                    "action": {"type": "string", "enum": ["press", "down", "up"], "default": "press", "description": "Key event type."},
+                    "repeat": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1, "description": "Repeat count for press."},
+                    "hold_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0, "description": "Hold duration in ms before release."},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 150, "description": "Post-key wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+                "required": ["keys"],
+            },
+        },
+        {
+            "name": "desktop_clipboard_read",
+            "description": "Read exact UTF-8 text from the X11 clipboard (or primary selection) without OCR errors.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selection": {"type": "string", "enum": ["clipboard", "primary"], "default": "clipboard", "description": "X11 selection name."},
+                },
+            },
+        },
+        {
+            "name": "desktop_clipboard_write",
+            "description": "Write persistent UTF-8 text to the X11 CLIPBOARD for later Ctrl+V / Ctrl+Shift+V / Paste.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "UTF-8 text to store on X11 CLIPBOARD."},
+                },
+                "required": ["text"],
+            },
+        },
+        {
+            "name": "desktop_windows",
+            "description": "List open desktop windows with IDs, PIDs, wm_class, bounds, z_index, active flag, and titles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+        {
+            "name": "desktop_focus",
+            "description": f"Focus, tile, maximize, minimize, or close a window by window_id, title, or wm_class (frame in {ch}).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_id": {"type": "string", "description": "Window XID (hex '0x...' or decimal string)."},
+                    "title": {"type": "string", "description": "Case-insensitive window title substring."},
+                    "wm_class": {"type": "string", "description": "Case-insensitive WM_CLASS substring."},
+                    "action": {"type": "string", "enum": ["focus", "minimize", "close"], "default": "focus", "description": "Window lifecycle action."},
+                    "maximize": {"type": "boolean", "default": False, "description": "Maximize window when focusing."},
+                    "frame": {
+                        "type": "object",
+                        "description": f"Optional target window geometry in {ch}: {{x, y, width, height}}.",
+                        "properties": {
+                            "x": {"type": "number", "description": "Left edge."},
+                            "y": {"type": "number", "description": "Top edge."},
+                            "width": {"type": "number", "description": "Window width."},
+                            "height": {"type": "number", "description": "Window height."},
+                        },
+                        "required": ["x", "y", "width", "height"],
+                    },
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 150, "description": "Post-action wait in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+            },
+        },
+        {
+            "name": "desktop_batch",
+            "description": "Run 1..32 ordered desktop steps in ONE call with ONE final screenshot. Step: {tool, args} or {tool, ...fields} (short names: click, move, drag, mouse_down, mouse_up, scroll, type, key, clipboard_read, clipboard_write, windows, focus, wait).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "description": "Ordered action list.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tool": {"type": "string", "description": "Tool name or short alias (click, move, drag, scroll, type, key, focus, wait, etc.)."},
+                                "args": {
+                                    "type": "object",
+                                    "description": "Tool arguments for this step.",
+                                    "properties": {
+                                        "x": {"type": "number", "description": f"X coordinate in {ch}."},
+                                        "y": {"type": "number", "description": f"Y coordinate in {ch}."},
+                                        "x1": {"type": "number", "description": f"Drag start X in {ch}."},
+                                        "y1": {"type": "number", "description": f"Drag start Y in {ch}."},
+                                        "x2": {"type": "number", "description": f"Drag end X in {ch}."},
+                                        "y2": {"type": "number", "description": f"Drag end Y in {ch}."},
+                                        "button": {"type": "string", "enum": ["left", "middle", "right"], "description": "Mouse button."},
+                                        "clicks": {"type": "integer", "description": "Click count or scroll wheel notches."},
+                                        "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction."},
+                                        "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Modifier keys held during click or scroll."},
+                                        "steps": {"type": "integer", "description": "Interpolated drag steps."},
+                                        "duration_ms": {"type": "integer", "description": "Drag duration in ms."},
+                                        "text": {"type": "string", "description": "UTF-8 text to type or write to clipboard."},
+                                        "clear_first": {"type": "boolean", "description": "Clear target field before typing."},
+                                        "press_enter": {"type": "boolean", "description": "Press Return after typing."},
+                                        "literal": {"type": "boolean", "description": "Keep trailing XML-like tags verbatim."},
+                                        "delay_ms": {"type": "integer", "description": "Per-keystroke delay in ms."},
+                                        "keys": {"type": "string", "description": "Key or '+'-joined chord (e.g. 'ctrl+s')."},
+                                        "action": {"type": "string", "description": "Key action (press/down/up) or window action (focus/minimize/close)."},
+                                        "repeat": {"type": "integer", "description": "Key press repeat count."},
+                                        "hold_ms": {"type": "integer", "description": "Key hold duration in ms."},
+                                        "selection": {"type": "string", "enum": ["clipboard", "primary"], "description": "X11 selection name."},
+                                        "window_id": {"type": "string", "description": "Target window XID."},
+                                        "title": {"type": "string", "description": "Window title substring."},
+                                        "wm_class": {"type": "string", "description": "Window WM_CLASS substring."},
+                                        "maximize": {"type": "boolean", "description": "Maximize target window."},
+                                        "ms": {"type": "integer", "description": "Wait duration in ms."},
+                                        "wait_ms": {"type": "integer", "description": "Post-step wait in ms."},
+                                    },
+                                },
+                            },
+                            "required": ["tool"],
+                        },
+                    },
+                    "delay_ms": {"type": "integer", "minimum": 0, "maximum": 2000, "default": 0, "description": "Optional pause between steps in ms."},
+                    "stop_on_error": {"type": "boolean", "default": True, "description": "Halt batch on first failing step."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Capture one final screenshot."},
+                },
+                "required": ["steps"],
+            },
+        },
+        {
+            "name": "desktop_wait",
+            "description": "Pause for ms (0..30000) and optionally capture a screenshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 1000, "description": "Duration to sleep in ms."},
+                    "return_screenshot": {"type": "boolean", "default": True, "description": "Include updated screenshot."},
+                },
+            },
+        },
+    ]
+    if CONFIG["minimal"]:
+        return [t for t in all_tools if t["name"] in MINIMAL_TOOL_NAMES]
+    return all_tools
+
+
+TOOL_PARAM_NAMES: dict[str, frozenset[str]] = {
+    t["name"]: frozenset(t["inputSchema"].get("properties", {}).keys())
+    for t in _build_tools()
+}
+
+TOOL_REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
+    t["name"]: tuple(t["inputSchema"].get("required", ()))
+    for t in _build_tools()
+}
+
+
+def _send(obj: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def _parse_cli(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="fw-desktop-mcp", add_help=True)
+    parser.add_argument("--display", default=None)
+    parser.add_argument(
+        "--coords",
+        choices=["pixel", "normalized"],
+        default=(os.environ.get("FW_DESKTOP_COORDS") or "pixel").strip().lower(),
+    )
+    parser.add_argument(
+        "--format",
+        choices=["png", "jpeg", "webp"],
+        default=(os.environ.get("FW_DESKTOP_SCREENSHOT_FORMAT") or "png").strip().lower(),
+    )
+    parser.add_argument(
+        "--max-image-dim",
+        type=int,
+        default=int(os.environ.get("FW_DESKTOP_MAX_IMAGE_DIM") or DEFAULT_MAX_IMAGE_DIM),
+    )
+    parser.add_argument(
+        "--text-only",
+        action="store_true",
+        default=os.environ.get("FW_DESKTOP_TEXT_ONLY", "").strip().lower() in ("1", "true", "yes"),
+    )
+    parser.add_argument(
+        "--minimal",
+        action="store_true",
+        default=os.environ.get("FW_DESKTOP_MINIMAL", "").strip().lower() in ("1", "true", "yes"),
+    )
+    ns = parser.parse_args(argv)
+    CONFIG["display"] = ns.display
+    CONFIG["coords"] = ns.coords
+    CONFIG["format"] = ns.format
+    CONFIG["max_image_dim"] = max(0, ns.max_image_dim)
+    CONFIG["text_only"] = bool(ns.text_only)
+    CONFIG["minimal"] = bool(ns.minimal)
+
+
+def main(argv: list[str] | None = None) -> int:
+    global INSTRUCTIONS_SENT_ON_CALL
+    _parse_cli(sys.argv[1:] if argv is None else argv)
+    tools = _build_tools()
+    instructions = _build_instructions()
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}})
+            continue
+        if not isinstance(req, dict):
+            continue
+        method = req.get("method")
+        req_id = req.get("id")
+        if method == "initialize":
+            params = req.get("params") or {}
+            proto = params.get("protocolVersion") or "2024-11-05"
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": proto,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": SERVER_INFO,
+                    "instructions": instructions,
+                },
+            })
+        elif method in ("notifications/initialized", "notifications/cancelled"):
+            continue
+        elif method == "ping":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "tools/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}})
+        elif method == "resources/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}})
+        elif method == "resources/templates/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}})
+        elif method == "prompts/list":
+            _send({"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}})
+        elif method == "tools/call":
+            params = req.get("params") or {}
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") or {}
+            try:
+                content = _handle_tool(tool_name, tool_args)
+                if not INSTRUCTIONS_SENT_ON_CALL:
+                    INSTRUCTIONS_SENT_ON_CALL = True
+                    content = [{"type": "text", "text": f"[desktop-mcp guide] {instructions}"}, *content]
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": content, "isError": False}})
+            except UnknownToolError as exc:
+                _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}})
+            except Exception as exc:
+                _send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True},
+                })
+        elif req_id is not None:
+            _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
