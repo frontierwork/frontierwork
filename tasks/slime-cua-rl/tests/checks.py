@@ -1507,9 +1507,9 @@ def action_history_matches(run, number, lease, text, before, include_probe=False
                 return True
         return False
 
-    def trailing_parenthesized(text):
+    def trailing_delimited(text, open_ch, close_ch):
         stripped_ = text.strip()
-        if not stripped_.endswith(")"):
+        if not stripped_.endswith(close_ch):
             return None
         depth = 0
         quote = None
@@ -1534,9 +1534,9 @@ def action_history_matches(run, number, lease, text, before, include_probe=False
                 if slashes % 2 == 0:
                     quote = ch
                 continue
-            if ch == ")":
+            if ch == close_ch:
                 depth += 1
-            elif ch == "(":
+            elif ch == open_ch:
                 depth -= 1
                 if depth == 0:
                     return (stripped_[:idx].strip(), stripped_[idx + 1:-1].strip()) if idx > 0 else None
@@ -1546,9 +1546,10 @@ def action_history_matches(run, number, lease, text, before, include_probe=False
         if events is None or "<tool_call>" in text or "```" in text:
             return False
         splits = []
-        paren = trailing_parenthesized(text)
-        if paren is not None:
-            splits.append(paren)
+        for open_ch, close_ch in (("(", ")"), ("[", "]")):
+            delim = trailing_delimited(text, open_ch, close_ch)
+            if delim is not None:
+                splits.append(delim)
         for sep in re.finditer(r"(?:[ \t]*(?:\||->|=>)[ \t]*|:[ \t]+)", text):
             splits.append((text[:sep.start()].strip(), text[sep.end():].strip()))
         for nl in re.finditer(r"\r?\n", text):
