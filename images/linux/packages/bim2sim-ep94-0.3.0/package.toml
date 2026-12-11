@@ -1,0 +1,27 @@
+description = "bim2sim 0.3.0 Python 3.11 + pythonocc-core 7.9.0 runtime (via micromamba) and EnergyPlus 9.4.0 for offline BIM-to-BEM and HVAC graph tasks"
+platforms = ["linux/amd64"]
+provides = ["energyplus", "bim2sim-python"]
+
+[[download]]
+url = "https://github.com/NatLabRockies/EnergyPlus/releases/download/v9.4.0/EnergyPlus-9.4.0-998c4b761e-Linux-Ubuntu18.04-x86_64.tar.gz"
+sha256 = "393f5b73c31c57845136e4a1e43f3d3929671768a1ec795f3c3cb8fcaa3e4980"
+
+[[download]]
+url = "https://github.com/mamba-org/micromamba-releases/releases/download/2.0.5-0/micromamba-linux-64"
+sha256 = "cdf5a2e18d213617b6c5c32d8763b4e8fc05f8173b4f4017997683cb984357eb"
+
+[[download]]
+url = "https://github.com/BIM2SIM/eppy/archive/f61c0700f8e5247976151cc3fef1025e2c82c702.tar.gz"
+sha256 = "46cee896e5d12c02fca3c131754e31add71842f3bc8c7539dfdb7fc0933643bf"
+
+[[download]]
+url = "https://github.com/BIM2SIM/geomeppy/archive/5bca379c23e1a605dc53b6c6504306dc9b81eea2.tar.gz"
+sha256 = "3bf437a6e69481f1f517a2e5d00ec78c8af4d9d5bc4716bb9d8e21b9b1d52f90"
+
+[[download]]
+url = "https://github.com/tpaviot/pythonocc-utils/archive/68da72e6fb9d6967438f3fecafb266e169bb331f.tar.gz"
+sha256 = "c427c0a8be4772e48b03c5301e5aa9d2ffcde185bc2f96dcc08ab95de1bde401"
+
+[[download]]
+url = "https://github.com/squidKid-deluxe/pyvis/archive/5f58741c5b50de440d1e145002b0bde151305ccf.tar.gz"
+sha256 = "d1b5c33172e6fe6253caec2e9af31b64a9f1fe976b6f36942ec2f8f57d257101"
