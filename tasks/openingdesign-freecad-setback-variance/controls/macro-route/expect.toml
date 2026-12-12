@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Applies parametric north-setback shift, driveway narrowing, TechDraw annotation sync, and IFC4 export directly via FreeCAD Python macro from s0 V2."
+fails = []
