@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Breaks default Simple ventilation export when refactoring set_natural_ventilation."
+fails = ["existing-energyplus-preserved"]

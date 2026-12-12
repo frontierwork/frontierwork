@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Emits one ZoneVentilation:WindandStackOpenArea object per exterior window orientation per zone instead of aggregating windows per zone."
+fails = []
