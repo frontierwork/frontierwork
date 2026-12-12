@@ -1,0 +1,39 @@
+description = "Blender 4.2.5 LTS with Bonsai 0.8.5 native IFC4 extension and pinned Python 3.12 ifcopenshell/numpy/lxml"
+platforms = ["linux/amd64"]
+provides = ["blender"]
+
+[[download]]
+url = "https://download.blender.org/release/Blender4.2/blender-4.2.5-linux-x64.tar.xz"
+sha256 = "cd28ab8164d88237c0c45a188ef7e4974bcb8c651de15fcbc3635166e584e4b3"
+
+[[download]]
+url = "https://github.com/IfcOpenShell/IfcOpenShell/releases/download/bonsai-0.8.5/bonsai_py311-0.8.5-linux-x64.zip"
+sha256 = "c0a0fb28642ec5b3aef76a8f1768694679f9aae74926b8d7455beaf8dbae1b6c"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/e5/e1/a51359f52ab36e0acc1e0c234421b6c34af7e2384d141361d6cc9b84b49b/ifcopenshell-0.8.4.post1-py312-none-manylinux_2_31_x86_64.whl"
+sha256 = "0945e3107989d94206aac00e14da7ddf57fcf932ad5fd52bf2686f6d8b5b199b"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/02/e2/e2cbb8d634151aab9528ef7b8bab52ee4ab10e076509285602c2a3a686e0/numpy-2.2.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+sha256 = "4f92084defa704deadd4e0a5ab1dc52d8ac9e8a8ef617f3fbb853e79b0ea3592"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/32/88/047f24967d5e3fc97848ea2c207eeef0f16239cdc47368c8b95a8dc93a33/lxml-5.3.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+sha256 = "1c93ed3c998ea8472be98fb55aed65b5198740bfceaec07b2eba551e55b7b9ae"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/15/aa/0aca39a37d3c7eb941ba736ede56d689e7be91cab5d9ca846bde3999eba6/isodate-0.7.2-py3-none-any.whl"
+sha256 = "28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/2d/00/d90b10b962b4277f5e64a78b6609968859ff86889f5b898c1a778c06ec00/lark-1.2.2-py3-none-any.whl"
+sha256 = "c2276486b02f0f1b90be155f2c8ba4a8e194d42775786db622faccd652d8e80c"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/26/9f/ad63fc0248c5379346306f8668cda6e2e2e9c95e01216d2b8ffd9ff037d0/typing_extensions-4.12.2-py3-none-any.whl"
+sha256 = "04e5ca0351e0f3f85c6853954072df659d0d13fac324d0072316b67d7794700d"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/62/de/8dbd7df60eb23cb983bb698aac982944b3d602ef0ce877a940c269eae34e/shapely-2.0.7-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+sha256 = "a9469f49ff873ef566864cb3516091881f217b5d231c8164f7883990eec88b73"
