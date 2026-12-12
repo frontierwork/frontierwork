@@ -3,17 +3,8 @@ set -euo pipefail
 
 apt-get -o Acquire::Retries=5 update
 apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-  libgl1=1.7.0-1build1 \
-  libglx-mesa0=25.2.8-0ubuntu0.24.04.5 \
   libglu1-mesa=9.0.2-1.1build1 \
-  libxrender1=1:0.9.10-1.1build1 \
-  libxext6=2:1.3.4-1build2 \
-  libsm6=2:1.2.3-1build3 \
-  libice6=2:1.0.10-1build3 \
-  libgomp1=14.2.0-4ubuntu2~24.04.1 \
-  libgfortran5=14.2.0-4ubuntu2~24.04.1 \
-  bzip2=1.0.8-5.1ubuntu0.1 \
-  ca-certificates=20260816ubuntu0.24.04.2
+  libgfortran5=14.2.0-4ubuntu2~24.04.2
 rm -rf /var/lib/apt/lists/*
 
 rm -rf /usr/local/EnergyPlus-9-4-0
