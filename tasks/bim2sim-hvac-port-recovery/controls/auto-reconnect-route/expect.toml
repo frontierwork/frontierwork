@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Uses a tighter 25 mm bounding-box tolerance and reconnects non-dead-end open ports automatically by proximity without yielding a pairing Decision."
+fails = []
