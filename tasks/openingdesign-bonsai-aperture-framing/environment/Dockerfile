@@ -1,4 +1,4 @@
-FROM localhost/frontierwork/linux:24.04-f557f5439c97
+FROM localhost/frontierwork/linux:24.04-b4130909a887
 
 COPY entrypoint.sh setup.s[h] ready.s[h] /opt/fw-env/
 COPY workspace/ /root/projects/milwaukee-framing/

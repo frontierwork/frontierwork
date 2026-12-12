@@ -4,19 +4,6 @@ set -euo pipefail
 apt-get -o Acquire::Retries=5 update
 apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
   libegl1=1.7.0-1build1 \
-  libgl1=1.7.0-1build1 \
-  libglx-mesa0=25.2.8-0ubuntu0.24.04.5 \
-  libopengl0=1.7.0-1build1 \
-  libxi6=2:1.8.1-1build1 \
-  libxxf86vm1=1:1.1.4-1build4 \
-  libxfixes3=1:6.0.0-2build1 \
-  libxrender1=1:0.9.10-1.1build1 \
-  libxkbcommon0=1.6.0-1build1 \
-  libsm6=2:1.2.3-1build3 \
-  libice6=2:1.0.10-1build3 \
-  libfontconfig1=2.15.0-1.1ubuntu2 \
-  libdbus-1-3=1.14.10-4ubuntu4.1 \
-  libx11-6=2:1.8.7-1ubuntu0.1 \
   xz-utils=5.6.1+really5.4.5-1ubuntu0.4 \
   unzip=6.0-28ubuntu4.1
 rm -rf /var/lib/apt/lists/*
