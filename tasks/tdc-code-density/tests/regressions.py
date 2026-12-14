@@ -498,10 +498,11 @@ def public_pairing_cli(ctx, display=':1'):
             reader = csv.DictReader(stream)
             fieldnames = reader.fieldnames
             rows = list(reader)
-        ctx.require(fieldnames is not None and len(fieldnames) == len(set(fieldnames)),
-                    'sealed stage13 fixture has an invalid CSV header')
+        if fieldnames is None or len(fieldnames) != len(set(fieldnames)):
+            ctx.infra_error('sealed stage13 fixture has an invalid CSV header')
         selected = [row for row in rows if row['channel'] == 'FAULT'][:4]
-        ctx.require(len(selected) == 4, 'sealed stage13 fixture lacks four selected measurements')
+        if len(selected) != 4:
+            ctx.infra_error('sealed stage13 fixture lacks four selected measurements')
         for index, (row, value, split) in enumerate(zip(selected, PAIRING_REFERENCES, PAIRING_SPLITS), 1):
             row.update(reference_value=str(value), unit='ns', reference_status='VALID',
                        same_event='true', dataset_split=split,
