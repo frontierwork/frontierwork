@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "type": "stdio",
+      "command": "/usr/local/bin/fw-desktop-mcp",
+      "args": ["--coords", "normalized"]
+    }
+  }
+}
