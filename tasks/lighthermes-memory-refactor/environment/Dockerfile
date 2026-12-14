@@ -1,4 +1,4 @@
-FROM localhost/frontierwork/linux:24.04-35a72318a370
+FROM localhost/frontierwork/linux:24.04-f107e6a5abf9
 
 COPY entrypoint.sh setup.s[h] ready.s[h] /opt/fw-env/
 COPY workspace/ /root/code/lighthermes/
