@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Clean-room independent CUA RL pipeline built directly on unmodified slime and guirl (zero files copied from solution/files or gui_actor_rl). Launches through cua_standalone_train.py, calls the policy via OpenAI /v1/chat/completions with the Python/PyAutoGUI action protocol, relies on actor-side old log-probability recomputation, drives desktops directly with AsyncRpcEnvClient and Holo3 via ProbeRunner, uses 2x positive reward scaling and explicit -1.0 uncertain abstention rewards, replaces failed leases without in-place retry, and computes mean-centered DAPO advantages with eps_clip=0.18 / eps_clip_high=0.32."
+fails = []
