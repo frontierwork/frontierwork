@@ -52,11 +52,12 @@ DOCUMENTS = (
     "skills/review-grader/SKILL.md",
     "skills/review-grader/pitfalls.md",
     "skills/review-task/SKILL.md",
+    "skills/review-trajectory/SKILL.md",
     "skills/run-tasks/SKILL.md",
     "skills/sync-data/SKILL.md",
     "skills/taste-task/SKILL.md",
 )
-STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "scripts/*.py", "scripts/ci/*.py", "skills/package-task/scaffold/tests/grade.py")
+STDLIB_ONLY = ("frontierwork/*.py", "tests/*.py", "scripts/*.py", "scripts/ci/*.py", "skills/package-task/scaffold/tests/grade.py", "skills/review-trajectory/*.py")
 POINTER = "@AGENTS.md"
 WORKFLOWS = ".github/workflows"
 ALLOWED_WORKFLOWS = frozenset({
