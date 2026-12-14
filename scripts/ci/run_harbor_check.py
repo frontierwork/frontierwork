@@ -150,8 +150,11 @@ def main(argv: list[str] | None = None) -> int:
     scrubbed = scrub_secrets(combined, secrets_to_scrub)
     Path(args.trace_out).write_text(scrubbed, encoding="utf-8")
     print(f"harbor check exited with code {done.returncode}")
-    if done.returncode != 0 and diag:
-        print(scrub_secrets(diag, secrets_to_scrub))
+    if done.returncode != 0:
+        if diag:
+            print(scrub_secrets(diag, secrets_to_scrub))
+        elif scrubbed.strip():
+            print(scrubbed[-3000:])
     return 0
 
 

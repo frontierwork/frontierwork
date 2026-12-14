@@ -375,7 +375,7 @@ def stage14_tdc_preservation(ctx, box, workspace):
     return 'stage14_tdc RTL (top 29, calibration 74)'
 
 
-def _start_xvfb_if_needed():
+def _start_xvfb_if_needed(ctx=None):
     current = os.environ.get('DISPLAY', ':1')
     try:
         probe = subprocess.run(['/usr/bin/xdotool', 'getdisplaygeometry'],
@@ -386,10 +386,15 @@ def _start_xvfb_if_needed():
     except (OSError, subprocess.SubprocessError):
         pass
     display = ':99'
-    proc = subprocess.Popen(
-        ['/usr/bin/Xvfb', display, '-screen', '0', '1024x900x24', '-nolisten', 'tcp'],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    try:
+        proc = subprocess.Popen(
+            ['/usr/bin/Xvfb', display, '-screen', '0', '1024x900x24', '-nolisten', 'tcp'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        if ctx is not None:
+            ctx.infra_error(f'failed to launch Xvfb {display}: {exc}')
+        raise
     for _ in range(40):
         try:
             probe = subprocess.run(['/usr/bin/xdotool', 'getdisplaygeometry'],
@@ -401,7 +406,13 @@ def _start_xvfb_if_needed():
             pass
         time.sleep(0.1)
     proc.terminate()
-    return current, None
+    try:
+        proc.wait(timeout=3)
+    except subprocess.SubprocessError:
+        proc.kill()
+    if ctx is not None:
+        ctx.infra_error(f'Xvfb {display} failed to initialize for legacy Tk regressions')
+    raise RuntimeError(f'Xvfb {display} failed to initialize')
 
 
 def public_batch_cli(ctx):
@@ -627,16 +638,23 @@ def _sealed_copy(ctx):
     box = ctx.scratch('original-regressions')
     workspace = box/'workspace'
     ws_root = ctx.workspace.resolve()
-    for path in ctx.workspace.rglob('*'):
-        if path.is_symlink():
+    for root_str, dirs, files in os.walk(ctx.workspace, followlinks=False):
+        root_path = Path(root_str)
+        for name in list(dirs) + list(files):
+            path = root_path / name
+            if not path.is_symlink():
+                continue
             try:
-                resolved = Path(os.path.realpath(path))
+                resolved = Path(os.path.realpath(path, strict=False))
+                target_exists = path.exists()
             except (OSError, RuntimeError):
-                ctx.fail('regression input link cannot be resolved')
+                ctx.fail('regression input link cannot be resolved (possible symlink loop)')
             ctx.require(resolved.is_relative_to(ws_root),
                         'regression input link escapes submitted workspace')
+            if target_exists and resolved.is_dir():
+                ctx.fail('directory symlinks are not permitted in submitted workspace')
     try:
-        shutil.copytree(ctx.workspace, workspace, ignore_dangling_symlinks=True)
+        shutil.copytree(ctx.workspace, workspace, symlinks=True)
     except (shutil.Error, OSError) as exc:
         ctx.fail('regression workspace copy failed: ' + str(exc))
     for stage, folder in STAGES:
@@ -727,7 +745,7 @@ def external_boundaries(ctx, box, workspace):
 def old_workflows(ctx):
     preflight(ctx)
     box, workspace = _sealed_copy(ctx)
-    display, xvfb_proc = _start_xvfb_if_needed()
+    display, xvfb_proc = _start_xvfb_if_needed(ctx)
     try:
         external = external_boundaries(ctx, box, workspace)
         count = 0

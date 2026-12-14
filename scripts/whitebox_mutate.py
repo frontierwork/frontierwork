@@ -60,7 +60,7 @@ def _run_docker_grade(repo: Path, task: spec.Task, probe_dir: Path, base: str, n
     except FileNotFoundError as exc:
         raise replay.ReplayError("docker is not installed on this machine") from exc
     if not (no_build and has_image):
-        image_mod.ensure(repo / "images" / "linux")
+        image_mod.ensure(repo / "images" / "linux", package_ids=task.packages)
         built = subprocess.run(
             ["docker", "build", "-q", "-t", tag, str(task.path / "environment")],
             capture_output=True,

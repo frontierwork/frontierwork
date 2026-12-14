@@ -212,10 +212,14 @@ def admit_in_docker(task_dir: Path) -> dict:
     task = spec.load_task(task_dir)
     tag = f"frontierwork-admit-{task_dir.name}"
     try:
-        image_name = image.ensure()
+        image_name = image.ensure(package_ids=task.packages)
         missing = image.lacks(image_name, task.packages)
     except image.ImageError as exc:
         raise ReplayError(str(exc))
+    from_img = image.dockerfile_image(task_dir)
+    if from_img != image_name:
+        flag = "--upgrade-image " if from_img in image.LEGACY_IMAGES else ""
+        raise ReplayError(f"environment/Dockerfile uses {from_img}; run `python3 -m frontierwork sync {flag}{task_dir}` first")
     build = subprocess.run(["docker", "build", "-q", "-t", tag, str(task_dir / "environment")],
                            capture_output=True, text=True)
     if build.returncode != 0:

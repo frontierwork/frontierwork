@@ -124,7 +124,7 @@ def make_case(folder, *, seed=71329, taps=8, period=20000, fault='', validation_
         return [i for i, r in enumerate(rows) if r['channel'] == ch and r['dataset_split'] == 'calibration']
 
     if fault == 'missing-evidence':
-        manifest['evidence'].pop()
+        manifest['evidence'] = []
     elif fault == 'biased-mode':
         manifest['acquisition']['mode'] = 'FIRST_NONZERO_TRANSACTION'
     elif fault == 'unconfirmed-phase':

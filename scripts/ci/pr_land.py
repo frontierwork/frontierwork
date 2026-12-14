@@ -563,6 +563,11 @@ def run_preflight(
     )
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+    new_task_ids, sibling_task_ids, disallowed_siblings = (
+        pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        if pr_kind == "new task"
+        else ([], [], {})
+    )
 
     if head_sha:
         preflight_required = REQUIRED_CHECKS if pr_kind == "new task" else LAND_REQUIRED_CHECKS
@@ -584,9 +589,25 @@ def run_preflight(
 
     scope_ok = True
     scope_detail = f"`{pr_kind}`" + (f" ({', '.join(f'`tasks/{t}`' for t in task_ids)})" if task_ids else "")
-    if pr_kind == "new task" and len(task_ids) != 1:
-        scope_ok = False
-        scope_detail = f"`new task` PR must modify exactly 1 task (found {len(task_ids)})"
+    if pr_kind == "new task":
+        if len(new_task_ids) != 1:
+            scope_ok = False
+            scope_detail = f"`new task` PR must add exactly 1 new task (found {len(new_task_ids)})"
+        elif disallowed_siblings:
+            scope_ok = False
+            bad_desc = "; ".join(
+                f"`tasks/{tid}` ({', '.join(f'`{p}`' for p in paths[:4])})"
+                for tid, paths in sorted(disallowed_siblings.items())
+            )
+            scope_detail = (
+                "`new task` PR may only touch `environment/Dockerfile` and `admission.json` "
+                f"on existing sibling tasks (disallowed: {bad_desc})"
+            )
+        elif sibling_task_ids:
+            sib_desc = ", ".join(f"`tasks/{t}`" for t in sibling_task_ids)
+            scope_detail = f"`new task` (`tasks/{new_task_ids[0]}`; sibling re-admissions: {sib_desc})"
+        else:
+            scope_detail = f"`new task` (`tasks/{new_task_ids[0]}`)"
     items.append((scope_ok, "PR classification", scope_detail))
 
     labels = {str(lbl.get("name", "")) for lbl in (pr.get("labels") or []) if isinstance(lbl, dict)}
@@ -632,7 +653,10 @@ def run_preflight(
                 f"Missing trusted `<!-- frontierwork-provider-confirm:sha={head_sha}:... -->` marker for current commit `{head_sha[:7]}`",
             ))
 
-    task_id = task_ids[0] if len(task_ids) == 1 else ""
+    if pr_kind == "new task":
+        task_id = new_task_ids[0] if (scope_ok and len(new_task_ids) == 1) else ""
+    else:
+        task_id = task_ids[0] if len(task_ids) == 1 else ""
     current_release = ""
     if pr_kind == "new task" and task_id and head_sha:
         toml_text = read_file(repo, f"tasks/{task_id}/task.toml", head_sha, token)

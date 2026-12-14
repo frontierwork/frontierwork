@@ -1,0 +1,49 @@
+name: Publish Linux Base Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - images/linux/Dockerfile
+      - .github/workflows/publish-linux-base.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve base image tag
+        id: meta
+        run: |
+          BASE_IMAGE="$(python3 -B -m frontierwork image --base --name)"
+          echo "base_image=${BASE_IMAGE}" >> "${GITHUB_OUTPUT}"
+          echo "Base image: ${BASE_IMAGE}"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch linux-base
+        uses: docker/build-push-action@v6
+        with:
+          context: images/linux
+          file: images/linux/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.base_image }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

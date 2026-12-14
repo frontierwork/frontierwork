@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import tarfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import Scratch, TaskCopy, append, cli, edit, ideal, rule_ids, write
 
@@ -168,10 +170,16 @@ class Commands(TaskCopy):
 
     def test_image_prints_its_name_and_dockerfile(self):
         self.assertEqual(cli("image", "--name").stdout.strip(), image.name())
+        self.assertEqual(cli("image", "--base", "--name").stdout.strip(), image.base_name())
+        self.assertEqual(cli("image", "--task", self.task, "--name").stdout.strip(), image.for_task(self.task))
+        self.assertEqual(cli("image", "--base", "--task", self.task, "--name").returncode, 2)
         printed = cli("image", "--dockerfile").stdout
         self.assertEqual(printed, image.dockerfile())
         self.assertIn("FROM ubuntu:24.04@sha256:", printed)
         self.assertIn("COPY packages/mousepad-0.6.1/ /opt/frontierwork/packages/mousepad-0.6.1/", printed)
+        task_printed = cli("image", "--task", self.task, "--dockerfile").stdout
+        self.assertEqual(task_printed, image.dockerfile(package_ids=spec.load_task(self.task).packages))
+        self.assertNotIn("mousepad-0.6.1", task_printed)
 
 
 class Image(Scratch):
@@ -185,6 +193,45 @@ class Image(Scratch):
         self.assertNotEqual(after, before)
         write(image_dir / "packages/mousepad-0.6.1/.DS_Store")
         self.assertEqual(image.name(image_dir), after)
+
+    def test_per_task_image_isolates_unrelated_packages(self):
+        image_dir = self.copy_image()
+        base_only = image.name(image_dir, [])
+        with_mousepad = image.name(image_dir, ["mousepad-0.6.1"])
+        all_before = image.name(image_dir)
+        self.assertNotEqual(base_only, with_mousepad)
+        self.assertNotIn("mousepad-0.6.1", image.dockerfile(None, image_dir, []))
+        self.assertIn("mousepad-0.6.1", image.dockerfile(None, image_dir, ["mousepad-0.6.1"]))
+        self.assertNotIn("sumo-1.19.0", image.dockerfile(None, image_dir, ["mousepad-0.6.1"]))
+        append(image_dir / "packages/sumo-1.19.0/verify.sh", "true\n")
+        self.assertEqual(image.name(image_dir, []), base_only)
+        self.assertEqual(image.name(image_dir, ["mousepad-0.6.1"]), with_mousepad)
+        self.assertNotEqual(image.name(image_dir), all_before)
+
+    def test_base_name_and_resolve_base(self):
+        image_dir = self.copy_image()
+        base_before = image.base_name(image_dir)
+        self.assertRegex(base_before, r"^ghcr\.io/frontierwork/linux-base:24\.04-[0-9a-f]{12}$")
+        append(image_dir / "packages/mousepad-0.6.1/verify.sh", "true\n")
+        self.assertEqual(image.base_name(image_dir), base_before)
+        append(image_dir / "Dockerfile", "\n")
+        self.assertNotEqual(image.base_name(image_dir), base_before)
+
+        layered = image.dockerfile(None, image_dir, ["mousepad-0.6.1"], base_image=base_before)
+        self.assertTrue(layered.startswith(f"FROM {base_before}\nWORKDIR /root\n"))
+        self.assertIn("mousepad-0.6.1", layered)
+        self.assertNotIn("sumo-1.19.0", layered)
+
+        with mock.patch.dict(os.environ, {image.BASE_IMAGE_ENV: "custom/base:1"}, clear=False):
+            self.assertEqual(image.resolve_base("linux/arm64", image_dir), "custom/base:1")
+        with mock.patch.dict(os.environ, {image.BASE_IMAGE_ENV: "", image.NO_BASE_CACHE_ENV: "1"}, clear=False):
+            self.assertIsNone(image.resolve_base("linux/arm64", image_dir))
+        with mock.patch.dict(os.environ, {image.BASE_IMAGE_ENV: "", image.NO_BASE_CACHE_ENV: ""}, clear=False), \
+                mock.patch.object(image, "present", return_value=True), \
+                mock.patch.object(image, "platform_of", return_value="linux/arm64"), \
+                mock.patch.object(image, "_docker") as docker_mock:
+            self.assertEqual(image.resolve_base("linux/arm64", image_dir), image.base_name(image_dir))
+            docker_mock.assert_not_called()
 
     def test_a_package_is_left_out_of_other_platforms(self):
         image_dir = self.copy_image()

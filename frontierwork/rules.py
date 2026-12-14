@@ -88,9 +88,9 @@ _TASK = {
 
 _IMAGE = {
     "image-from-digest": "images/linux/Dockerfile has one FROM, written ubuntu:<release>@sha256:<digest>",
-    "image-apt-snapshot": "ENV APT_SNAPSHOT=<YYYYMMDD>T<HHMMSS>Z is set and the apt sources point at that snapshot",
-    "image-apt-mirror": "images/linux/Dockerfile declares ARG APT_MIRROR= with an empty default, so a build without a mirror reads the snapshot",
-    "image-apt-pinned": "every apt package is written name=version",
+    "image-apt-snapshot": "images/linux/Dockerfile declares ARG APT_SNAPSHOT= with an empty default and points apt sources at snapshot.ubuntu.com when set",
+    "image-apt-mirror": "images/linux/Dockerfile declares ARG APT_MIRROR= with an empty default",
+    "image-apt-pinned": "every apt package in images/linux/packages/ is written name=version",
     "image-pip-pinned": "every pip requirement is written name==version",
     "image-no-fetch": "nothing is fetched with ADD, curl, wget or git clone; declare a [[download]] with its sha256 in a package.toml",
     "image-workdir": "images/linux/Dockerfile ends with WORKDIR /root",
