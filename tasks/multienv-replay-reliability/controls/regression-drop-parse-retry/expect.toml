@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Removes Judge output-parse retries by setting GUIRL_JUDGE_PARSE_MAX_RETRIES to 1."
+fails = ["parse-retry-preserved"]
