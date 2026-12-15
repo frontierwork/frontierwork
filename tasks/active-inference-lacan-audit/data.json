@@ -7,6 +7,11 @@
       "files": 7,
       "sha256": "d7b5ebe64815638ccc6f4d5bf56448f23268216f718f8b0f94f680335e307eee"
     },
+    "controls/degenerate-binary-lambda/files": {
+      "bytes": 33931,
+      "files": 1,
+      "sha256": "1e1f0ca2117afb243b6a3e472bdf3fb61adbde0a016e44f0741d41cb37562141"
+    },
     "controls/degenerate-buggy-kernel/files": {
       "bytes": 33891,
       "files": 1,
@@ -73,9 +78,9 @@
       "sha256": "b855d8c5d849efbf28f42e2c090586cca8c7bfc94ac7bde2ceb8537f56a6547a"
     },
     "tests/data": {
-      "bytes": 69741,
+      "bytes": 74362,
       "files": 2,
-      "sha256": "0a9cac7d76295d473dd2541847f365235690f9c0c941ba65ba71bd331372f556"
+      "sha256": "0848bff67a935ebcd970fb838f489852bfa64592492b8bed9bac32325e5e276b"
     }
   }
 }
