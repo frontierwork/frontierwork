@@ -84,21 +84,39 @@ def dockerfile(
 
 def _files(image_dir: Path, package_ids=None) -> list:
     root = Path(image_dir)
+    if root.is_symlink():
+        raise ImageError(f"{root}: symlinks are not allowed in image directory")
     if package_ids is None:
-        return sorted(
-            p for p in root.rglob("*")
-            if p.is_file() and not any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts)
-        )
+        found = []
+        for p in sorted(root.rglob("*")):
+            if any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts):
+                continue
+            if p.is_symlink():
+                raise ImageError(f"{p}: symlinks are not allowed in image directory")
+            if p.is_file():
+                found.append(p)
+        return found
     wanted = set(package_ids)
     found = []
     base_file = root / "Dockerfile"
+    if base_file.is_symlink():
+        raise ImageError(f"{base_file}: symlinks are not allowed in image directory")
     if base_file.is_file():
         found.append(base_file)
+    packages_dir = root / "packages"
+    if packages_dir.is_symlink():
+        raise ImageError(f"{packages_dir}: symlinks are not allowed in image directory")
     for pkg_id in sorted(wanted):
-        pkg_dir = root / "packages" / pkg_id
+        pkg_dir = packages_dir / pkg_id
+        if pkg_dir.is_symlink():
+            raise ImageError(f"{pkg_dir}: symlinks are not allowed in image directory")
         if pkg_dir.is_dir():
             for p in sorted(pkg_dir.rglob("*")):
-                if p.is_file() and not any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts):
+                if any(part in spec.IGNORED_NAMES for part in p.relative_to(root).parts):
+                    continue
+                if p.is_symlink():
+                    raise ImageError(f"{p}: symlinks are not allowed in image directory")
+                if p.is_file():
                     found.append(p)
     return sorted(found)
 
@@ -115,8 +133,26 @@ def name(image_dir: Path = spec.IMAGE_DIR, package_ids=None) -> str:
     return f"{spec.IMAGE_REPO}:{release(image_dir)}-{revision(image_dir, package_ids)}"
 
 
-def for_task(task_dir: Path, image_dir: Path = spec.IMAGE_DIR) -> str:
-    return name(image_dir, spec.load_task(task_dir).packages)
+def image_dir_for_task(task_dir: Path) -> Path:
+    repo_root = Path(task_dir).resolve().parent.parent
+    images_root = repo_root / "images"
+    candidate = images_root / "linux"
+    dockerfile_path = candidate / "Dockerfile"
+    if (
+        images_root.is_dir()
+        and not images_root.is_symlink()
+        and candidate.is_dir()
+        and not candidate.is_symlink()
+        and dockerfile_path.is_file()
+        and not dockerfile_path.is_symlink()
+    ):
+        return candidate
+    return spec.IMAGE_DIR
+
+
+def for_task(task_dir: Path, image_dir: Path | None = None) -> str:
+    target_dir = Path(image_dir) if image_dir is not None else image_dir_for_task(task_dir)
+    return name(target_dir, spec.load_task(task_dir).packages)
 
 
 def dockerfile_image(task_dir: Path) -> str:

@@ -129,13 +129,15 @@ def cmd_image(args) -> int:
         else:
             print(image.build_base(args.platform))
         return 0
-    package_ids = spec.load_task(Path(args.task)).packages if args.task else None
+    task_path = Path(args.task) if args.task else None
+    image_dir = image.image_dir_for_task(task_path) if task_path is not None else spec.IMAGE_DIR
+    package_ids = spec.load_task(task_path).packages if task_path is not None else None
     if args.name:
-        print(image.name(package_ids=package_ids))
+        print(image.name(image_dir=image_dir, package_ids=package_ids))
     elif args.dockerfile:
-        print(image.dockerfile(args.platform, package_ids=package_ids), end="")
+        print(image.dockerfile(args.platform, image_dir=image_dir, package_ids=package_ids), end="")
     else:
-        print(image.build(args.platform, package_ids=package_ids))
+        print(image.build(args.platform, image_dir=image_dir, package_ids=package_ids))
     return 0
 
 
