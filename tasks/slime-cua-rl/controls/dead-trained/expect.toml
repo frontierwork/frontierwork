@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "An episode whose desktop was lost after the first action is scored and trained on the steps it got, leaving an unexecuted reply and an unevaluated episode in the DAPO group."
+fails = ["env-reward-is-score", "judge-reward-is-verdict", "judge-request-format", "dapo-groups", "trained-actions-executed", "dapo-relative-signal", "lost-desktops"]
