@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Click coordinates are scaled to the size of the image sent to the model instead of the desktop, so executed desktop inputs disagree with both the supervised policy replies and the action history sent to the judge."
+fails = ["judge-request-format", "actions-converted", "trained-actions-executed"]

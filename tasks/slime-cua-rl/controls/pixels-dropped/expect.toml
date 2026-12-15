@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Training samples keep the image grid of each screenshot and drop the pixel values behind it."
+fails = ["trained-images"]

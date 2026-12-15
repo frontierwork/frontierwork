@@ -21,7 +21,11 @@ def _strings(value) -> tuple:
 
 
 def load(path: Path) -> Package:
-    data = spec.read_toml(Path(path) / "package.toml")
+    pkg_dir = Path(path)
+    manifest = pkg_dir / "package.toml"
+    if pkg_dir.is_symlink() or manifest.is_symlink():
+        raise spec.TaskError(f"{pkg_dir}: symlinks are not allowed in package definitions")
+    data = spec.read_toml(manifest)
     rows = data.get("download")
     downloads = tuple(
         (str(row.get("url", "")), str(row.get("sha256", "")))
@@ -39,6 +43,8 @@ def load(path: Path) -> Package:
 
 def directories(image_dir: Path = spec.IMAGE_DIR) -> list:
     root = Path(image_dir) / "packages"
+    if root.is_symlink():
+        raise spec.TaskError(f"{root}: symlinks are not allowed in package definitions")
     if not root.is_dir():
         return []
     return sorted(p for p in root.iterdir() if p.name not in spec.IGNORED_NAMES)
@@ -49,7 +55,7 @@ def library(image_dir: Path = spec.IMAGE_DIR) -> list:
 
 
 def ids(image_dir: Path = spec.IMAGE_DIR) -> list:
-    return [p.name for p in directories(image_dir) if p.is_dir()]
+    return [p.name for p in directories(image_dir) if p.is_dir() and not p.is_symlink()]
 
 
 def file_name(url: str) -> str:
