@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 READONLY_CHECKS = True
@@ -220,7 +221,7 @@ def prepare(ctx):
                 "detail": "candidate CLI broke existing baseline scripts at runtime: " + post_scripts2["detail"],
             }
 
-    eval_dir = ctx.scratch("eval")
+    eval_dir = Path(tempfile.mkdtemp(prefix="eval-", dir=ctx._scratch_root))
     helper_copy = eval_dir / "audit_eval.py"
     shutil.copyfile(eval_path, helper_copy)
     os.chmod(eval_dir, 0o755)

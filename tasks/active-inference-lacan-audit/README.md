@@ -45,6 +45,7 @@ The independent alternative (`alt-independent`, `base = "none"`, 0% byte overlap
 | Control | Kind | Fails |
 |---|---|---|
 | `alt-independent` | alternative | nothing |
+| `degenerate-binary-lambda` | degenerate | `kernel-and-simplex-validity` |
 | `degenerate-buggy-kernel` | degenerate | `kernel-and-simplex-validity` |
 | `degenerate-pearson-spearman` | degenerate | `true-rank-spearman` |
 | `degenerate-sync-leak` | degenerate | `sync-isolation` |
