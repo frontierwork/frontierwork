@@ -1261,6 +1261,53 @@ class PrLandWorkflowTest(unittest.TestCase):
             )
         self.assertIn("invalid PR branch name", str(ctx2.exception))
 
+    def test_validate_modified_task_with_pr_only_package_in_external_clone(self):
+        import shutil
+        from frontierwork import image as fw_image, record as fw_record, spec as fw_spec, sync as fw_sync
+
+        with tempfile.TemporaryDirectory(prefix="fw-land-pkg-") as tmp:
+            clone = Path(tmp) / "repo"
+            clone_image = clone / "images" / "linux"
+            shutil.copytree(fw_spec.IMAGE_DIR, clone_image, ignore=shutil.ignore_patterns(*fw_spec.IGNORED_NAMES))
+            pkg_dir = clone_image / "packages" / "pr-land-only-1.0.0"
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "package.toml").write_text(
+                'description = "PR-only package"\nplatforms = ["linux/amd64", "linux/arm64"]\nprovides = ["pr-land-tool"]\n',
+                encoding="utf-8",
+            )
+            (pkg_dir / "install.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
+            (pkg_dir / "verify.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
+
+            example = REPO_ROOT / "examples" / "vibclean-hum"
+            task_dir = clone / "tasks" / example.name
+            shutil.copytree(example, task_dir, ignore=shutil.ignore_patterns(*fw_spec.IGNORED_NAMES))
+            toml_path = task_dir / "task.toml"
+            toml_text = toml_path.read_text(encoding="utf-8")
+            self.assertIn('release = "format-example"', toml_text)
+            self.assertIn("packages = []", toml_text)
+            toml_text = toml_text.replace('release = "format-example"', 'release = "candidate"', 1)
+            toml_text = toml_text.replace("packages = []", 'packages = ["pr-land-only-1.0.0"]', 1)
+            toml_path.write_text(toml_text, encoding="utf-8")
+            fw_sync.sync(task_dir)
+            adm_path = task_dir / "admission.json"
+            if adm_path.is_file():
+                adm = json.loads(adm_path.read_text(encoding="utf-8"))
+                adm["image"] = fw_image.for_task(task_dir)
+                adm["content_sha256"] = fw_record.content_hash(task_dir)
+                adm_path.write_text(json.dumps(adm, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+            admitted_toml, changed = pr_land.flip_release_to_admitted(toml_path.read_text(encoding="utf-8"))
+            self.assertTrue(changed)
+            toml_path.write_text(admitted_toml, encoding="utf-8")
+            self.assertEqual(fw_image.image_dir_for_task(task_dir), clone_image.resolve())
+            self.assertNotEqual(fw_image.for_task(task_dir), fw_image.name(fw_spec.IMAGE_DIR, []))
+            self.assertEqual(fw_image.dockerfile_image(task_dir), fw_image.for_task(task_dir))
+
+            ok, err = pr_land.validate_modified_task(REPO_ROOT, task_dir)
+            self.assertTrue(ok, err)
+            self.assertEqual(err, "")
+            self.assertTrue(fw_record.content_hash(task_dir))
+
     def test_compare_api_fork_fallback_sha_check_and_fail_closed(self):
         pr_fork = {
             "head": {

@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "From the second step on, the reply is re-rendered from its tool call before training, so the trained tokens are not what the engine sampled. The original replies for those steps are missing from the batch. The recorded prompt still identifies the correct screenshot sequence."
+fails = ["rollouts-real", "trained-actions-executed", "trained-tokens"]
