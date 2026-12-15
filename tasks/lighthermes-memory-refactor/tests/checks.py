@@ -384,8 +384,12 @@ def check_bounded_loop_and_bash(ctx):
         ctx.require(res.get(f"{mode}_query_count") == 1, f"{mode} loop query_count expected 1, got {res.get(f'{mode}_query_count')}")
 
     ctx.require(
-        res.get("iter_second_not_run") and res.get("iter_api_calls", 99) <= 1,
-        f"iteration budget was not enforced: api_calls={res.get('iter_api_calls')}, second_not_run={res.get('iter_second_not_run')}",
+        res.get("iter_adapter_calls") == 1
+        and res.get("iter_second_not_run") is True
+        and res.get("iter_api_calls", 99) <= 1,
+        f"iteration budget was not enforced: adapter_calls={res.get('iter_adapter_calls')}, "
+        f"api_calls={res.get('iter_api_calls')}, second_not_run={res.get('iter_second_not_run')}, "
+        f"exc={res.get('iter_exc_type')}",
     )
     ctx.require(
         0 < res.get("trunc_bytes", 0) <= 131072 and not res.get("trunc_has_replacement_char") and res.get("trunc_has_head_or_tail"),
