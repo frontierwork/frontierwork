@@ -14,7 +14,7 @@ difficulty = "days"
 toolchain = "Python 3.12, NumPy 2.2.6, Matplotlib 3.10.1"
 interface = "shell"
 workdir = "code/active-inference-lacan"
-release = "candidate"
+release = "admitted"
 packages = ["numpy-2.2.6"]
 
 [metadata.harbor.lint]
