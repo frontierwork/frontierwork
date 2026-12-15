@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from . import data, packages, rules, spec, sync, text
+from . import data, image, packages, rules, spec, sync, text
 
 PLACEHOLDER_RE = re.compile(r"__[A-Z][A-Za-z_]*__")
 GRADER_WORDS_RE = re.compile(
@@ -87,11 +87,14 @@ def _check_config(task, r):
     if not isinstance(declared, list):
         r.add("config-packages", toml, f"packages is {declared!r}")
     else:
-        sibling_image = task.path.parent.parent / "images" / "linux"
-        known = packages.ids(sibling_image if sibling_image.is_dir() else spec.IMAGE_DIR)
-        for name in declared:
-            if name not in known:
-                r.add("config-packages", toml, f"{name!r} is not in the library")
+        try:
+            known = packages.ids(image.image_dir_for_task(task.path))
+        except spec.TaskError as exc:
+            r.add("config-packages", toml, str(exc))
+        else:
+            for name in declared:
+                if name not in known:
+                    r.add("config-packages", toml, f"{name!r} is not in the library")
 
 
 def _check_environment(task, r):

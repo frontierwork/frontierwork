@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Every step is handed to training as a group of its own, so slime fills training steps by step count instead of by episode, dropping trailing episodes and leaving incomplete uncentered groups."
+fails = ["dapo-groups", "batch-consumable", "dapo-relative-signal", "lost-desktops"]
