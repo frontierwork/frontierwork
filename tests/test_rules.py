@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import Scratch, append, cli, edit, graded, ideal, rule_ids, sub, write
+from support import EXAMPLE, IGNORE, Scratch, append, cli, edit, graded, ideal, rule_ids, sub, write
 
 from frontierwork import agents, data, image, record, replay, rules, selfcheck, spec, sync, validate
 
@@ -530,6 +530,41 @@ class RecordRules(Scratch):
         self.assertFalse(record.is_legacy_admitted(self.task))
         self.assertIn("environment/Dockerfile", sync.stale(self.task))
         self.assertEqual(self.found(image.for_task(self.task)), {"record-current"})
+
+    def test_sibling_image_packages_validate_and_reject_symlinks(self):
+        clone = self.tmp / "pr-clone"
+        clone_image = clone / "images" / "linux"
+        shutil.copytree(spec.IMAGE_DIR, clone_image, ignore=IGNORE)
+        pkg_dir = clone_image / "packages" / "pr-only-pkg-1.0.0"
+        pkg_dir.mkdir(parents=True)
+        write(
+            pkg_dir / "package.toml",
+            'description = "PR-only test package"\nplatforms = ["linux/amd64", "linux/arm64"]\nprovides = ["pr-only-tool"]\n',
+        )
+        write(pkg_dir / "install.sh", "#!/usr/bin/env bash\nset -euo pipefail\necho ok\n")
+        write(pkg_dir / "verify.sh", "#!/usr/bin/env bash\nset -euo pipefail\necho ok\n")
+
+        task = clone / "tasks" / EXAMPLE.name
+        shutil.copytree(EXAMPLE, task, ignore=IGNORE)
+        edit(task / "task.toml", 'release = "format-example"', 'release = "admitted"')
+        edit(task / "task.toml", "packages = []", 'packages = ["pr-only-pkg-1.0.0"]')
+        sync.sync(task)
+
+        self.assertEqual(image.image_dir_for_task(task), clone_image.resolve())
+        expected_img = image.for_task(task)
+        self.assertNotEqual(expected_img, image.name(spec.IMAGE_DIR, ["pr-only-pkg-1.0.0"]))
+        self.assertEqual(image.dockerfile_image(task), expected_img)
+        self.assertEqual(validate.validate(task).errors, [])
+        done = cli("validate", task)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        img_cmd = cli("image", "--task", task, "--name")
+        self.assertEqual(img_cmd.returncode, 0, img_cmd.stderr)
+        self.assertEqual(img_cmd.stdout.strip(), expected_img)
+
+        outside = self.tmp / "outside-secret.txt"
+        write(outside, "do-not-read\n")
+        (pkg_dir / "leak.txt").symlink_to(outside)
+        self.assertIn("layout-generated", validate.validate(task).ids())
 
 
 class DataRules(Scratch):
