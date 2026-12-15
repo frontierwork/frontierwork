@@ -112,9 +112,9 @@ def main() -> int:
     cfg = read_llm_config(REPO_ROOT / ".github" / "llm-config.yml").get("pr_review", {})
 
     agent = (os.environ.get("FW_PR_REVIEW_AGENT") or cfg.get("agent") or "codex").strip()
-    model = (os.environ.get("FW_PR_REVIEW_MODEL") or cfg.get("model") or "gpt-6.2-astra").strip()
+    model = (os.environ.get("FW_PR_REVIEW_MODEL") or cfg.get("model") or "gpt-6.3-astra").strip()
     effort = (os.environ.get("FW_PR_REVIEW_EFFORT") or cfg.get("reasoning_effort") or "medium").strip()
-    harbor_version = (cfg.get("harbor_version") or "0.26.0").strip()
+    harbor_version = (cfg.get("harbor_version") or "0.28.0").strip()
 
     if not token or not repo or not event_path:
         _write_output({"should_run": "false"})

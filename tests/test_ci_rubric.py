@@ -66,10 +66,12 @@ class CommonHelpersTest(unittest.TestCase):
         cfg = common.read_llm_config(REPO_ROOT / ".github" / "llm-config.yml")
         self.assertEqual(cfg["proposal_review"]["model"], "claude-opus-5-5")
         self.assertEqual(cfg["pr_review"]["agent"], "codex")
-        self.assertEqual(cfg["pr_review"]["model"], "gpt-6.2-astra")
+        self.assertEqual(cfg["pr_review"]["model"], "gpt-6.3-astra")
+        self.assertEqual(cfg["pr_review"]["harbor_version"], "0.28.0")
         self.assertEqual(cfg["pr_review"]["reasoning_effort"], "medium")
         self.assertEqual(cfg["trial_analysis"]["agent"], "claude-code")
         self.assertEqual(cfg["trial_analysis"]["model"], "claude-opus-5-5")
+        self.assertEqual(cfg["trial_analysis"]["harbor_version"], "0.28.0")
 
     def test_normalize_base_url(self):
         self.assertEqual(common.normalize_base_url("https://relay.example/", "openai"), "https://relay.example/v1")
