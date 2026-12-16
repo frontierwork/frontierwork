@@ -15,6 +15,8 @@ and environment feasibility first.
 
 ## What makes a strong FrontierWork task
 
+Read [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) for the full design principles, examples, and counterfactual testing guide. In short:
+
 1. **Work-grounded & workspace-coupled.** You actually did this work in an
    existing project (commit history, design revision, reviewer/client request).
    If solving the problem outside the project directory would be equivalent,
