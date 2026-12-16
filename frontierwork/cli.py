@@ -43,7 +43,10 @@ def cmd_sync(args) -> int:
     if not args.paths:
         print(f"{sync_mod.WORKFLOW}: " + ("rewritten" if sync_mod.sync_workflow() else "up to date"))
         if (spec.REPO_ROOT / credits_mod.REGISTRY).is_file():
-            print(f"{credits_mod.DOC}: " + ("rewritten" if sync_mod.sync_contributors() else "up to date"))
+            changed_docs = sync_mod.sync_contributor_docs()
+            print(f"{credits_mod.DOC}: " + ("rewritten" if credits_mod.DOC in changed_docs else "up to date"))
+            if credits_mod.README_DOC in changed_docs:
+                print(f"{credits_mod.README_DOC}: rewritten")
     for task_dir in (spec.find_tasks(args.paths) if args.paths else spec.all_tasks()):
         changed = sync_mod.sync(task_dir, upgrade_legacy=args.upgrade_image)
         print(f"{task_dir.name}: " + (", ".join(changed) if changed else "up to date"))

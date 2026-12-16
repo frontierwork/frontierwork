@@ -38,6 +38,10 @@ def sync_contributors(root: Path = spec.REPO_ROOT) -> bool:
     return credits.sync_doc(root)
 
 
+def sync_contributor_docs(root: Path = spec.REPO_ROOT) -> list[str]:
+    return credits.sync_docs(root)
+
+
 def _cell(value) -> str:
     return " ".join(str(value).split()).replace("|", "\\|")
 

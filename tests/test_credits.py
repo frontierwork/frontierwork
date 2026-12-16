@@ -435,6 +435,56 @@ reviewers = ["lead-a"]
         self.assertIn(r"$^{1}$Alpha Univ", tex)
 
 
+    def test_readme_contributors_block_syncs_and_checks_drift(self):
+        root = self.repo()
+        make_task(
+            root,
+            "demo-r",
+            """[metadata.credits]
+track = "track-b"
+pr = 18
+providers = ["carol"]
+packagers = ["lead-a"]
+reviewers = ["lead-b"]
+""",
+        )
+        make_task(
+            root,
+            "demo-r2",
+            """[metadata.credits]
+track = "track-b"
+pr = 26
+providers = ["carol"]
+packagers = ["lead-b"]
+reviewers = ["lead-a"]
+""",
+        )
+        readme = root / credits.README_DOC
+        write(
+            readme,
+            "# Demo\n\n## Contributors\n\n"
+            f"{credits.README_START}\nstale\n{credits.README_END}\n",
+        )
+        changed = sync.sync_contributor_docs(root)
+        self.assertEqual(changed, [credits.DOC, credits.README_DOC])
+        self.assertEqual(sync.sync_contributor_docs(root), [])
+
+        synced = readme.read_text(encoding="utf-8")
+        self.assertIn("Alice Lead", synced)
+        self.assertIn("Carol Expert", synced)
+        self.assertIn("Delta Univ; Gamma Inst", synced)
+        self.assertIn("CONTRIBUTORS.md", synced)
+
+        clean = rules.Report(root, ".")
+        credits.check(clean, root)
+        self.assertEqual(clean.errors, [])
+
+        write(readme, synced.replace("Carol Expert", "Edited Name"))
+        drifted = rules.Report(root, ".")
+        credits.check(drifted, root)
+        self.assertIn("repo-contributors-doc", drifted.ids())
+
+
 class CreditsValidation(Scratch):
     def repo(self, registry_text: str = BASE_REGISTRY) -> Path:
         root = self.tmp / "vrepo"

@@ -118,7 +118,7 @@ _REPO = {
     "repo-ci-check": ".github/workflows/check.yml is exactly what `python3 -m frontierwork sync` writes and only allowlisted automation workflows exist under .github/workflows/",
     "repo-rubrics-valid": "every TOML rubric under rubrics/ defines a non-empty [[criteria]] list with unique non-empty name, description and guidance",
     "repo-contributors": "contributors.toml is valid, stores no private emails, and gives every person a name and normalized affiliations",
-    "repo-contributors-doc": "CONTRIBUTORS.md is exactly what `python3 -m frontierwork sync` writes from contributors.toml and admitted tasks",
+    "repo-contributors-doc": "CONTRIBUTORS.md and the Contributors block in README.md match what `python3 -m frontierwork sync` writes from contributors.toml and admitted tasks",
     "repo-no-secrets": "no file holds a private key, an access token, an API key or an absolute path under /Users; remove it and rotate the credential",
     "repo-tests": "`python3 -m unittest discover -s tests` passes",
 }

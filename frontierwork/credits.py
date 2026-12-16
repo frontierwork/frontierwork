@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import math
@@ -13,6 +14,9 @@ from . import rules, spec
 
 REGISTRY = "contributors.toml"
 DOC = "CONTRIBUTORS.md"
+README_DOC = "README.md"
+README_START = "<!-- contributors:start -->"
+README_END = "<!-- contributors:end -->"
 DEFAULT_REPO = "frontierwork/frontierwork"
 
 TRACK_A = "track-a"
@@ -1461,16 +1465,89 @@ def write_exports(report: CreditsReport, out_dir: Path) -> list[Path]:
     return written
 
 
-def sync_doc(root: Path = spec.REPO_ROOT) -> bool:
+def render_readme_contributors(report: CreditsReport) -> str:
+    groups = [
+        (title, rows)
+        for title, rows in (
+            ("Project Leadership", report.leadership),
+            ("Core Contributors", report.core),
+            ("Contributors", report.contributors),
+            ("Advisors", report.advisors),
+        )
+        if rows
+    ]
+    lines: list[str] = []
+    if groups:
+        cols = max(1, min(4, max(len(rows) for _, rows in groups)))
+        lines.append("<table>")
+        for title, rows in groups:
+            lines.append("  <tr>")
+            lines.append(f'    <th colspan="{cols}" align="left">{html.escape(title)}</th>')
+            lines.append("  </tr>")
+            for offset in range(0, len(rows), cols):
+                chunk = rows[offset : offset + cols]
+                lines.append("  <tr>")
+                for st in chunk:
+                    person = st.person
+                    href = person.profile or (f"https://github.com/{person.github}" if person.github else "")
+                    name_html = html.escape(person.name)
+                    if href:
+                        name_html = f'<a href="{html.escape(href, quote=True)}">{name_html}</a>'
+                    aff_text = "; ".join(person.affiliations) if person.affiliations else CANONICAL_UNAFFILIATED
+                    lines.append(f"    <td>{name_html}<br><sub>{html.escape(aff_text)}</sub></td>")
+                for _ in range(cols - len(chunk)):
+                    lines.append("    <td></td>")
+                lines.append("  </tr>")
+        lines.append("</table>")
+    ack_names = [s.person.name for s in report.acknowledgements] + [a.name for a in report.external_acknowledgements]
+    if ack_names:
+        if lines:
+            lines.append("")
+        lines.append("**Acknowledgements:** " + ", ".join(_md_escape(n) for n in ack_names))
+    if lines:
+        lines.append("")
+    lines.append(f"See [{DOC}]({DOC}) for the live 10-point credit standings and task ledger.")
+    return "\n".join(lines)
+
+
+def update_readme_text(readme_text: str, report: CreditsReport) -> str | None:
+    has_start = README_START in readme_text
+    has_end = README_END in readme_text
+    if not has_start and not has_end:
+        return None
+    if has_start != has_end:
+        raise spec.TaskError(f"{README_DOC}: mismatched {README_START} / {README_END} markers")
+    start_idx = readme_text.index(README_START)
+    end_idx = readme_text.index(README_END)
+    if end_idx < start_idx:
+        raise spec.TaskError(f"{README_DOC}: {README_END} appears before {README_START}")
+    block = f"{README_START}\n{render_readme_contributors(report)}\n{README_END}"
+    return readme_text[:start_idx] + block + readme_text[end_idx + len(README_END) :]
+
+
+def sync_docs(root: Path = spec.REPO_ROOT) -> list[str]:
     root = Path(root)
     if not (root / REGISTRY).is_file():
-        return False
-    rendered = render_markdown(compute(root))
+        return []
+    computed = compute(root)
+    changed: list[str] = []
+    rendered = render_markdown(computed)
     target = root / DOC
-    if target.is_file() and target.read_text(encoding="utf-8") == rendered:
-        return False
-    target.write_text(rendered, encoding="utf-8")
-    return True
+    if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
+        target.write_text(rendered, encoding="utf-8")
+        changed.append(DOC)
+    readme_path = root / README_DOC
+    if readme_path.is_file():
+        current = readme_path.read_text(encoding="utf-8")
+        updated = update_readme_text(current, computed)
+        if updated is not None and updated != current:
+            readme_path.write_text(updated, encoding="utf-8")
+            changed.append(README_DOC)
+    return changed
+
+
+def sync_doc(root: Path = spec.REPO_ROOT) -> bool:
+    return bool(sync_docs(root))
 
 
 def check(report: rules.Report, root: Path) -> None:
@@ -1498,10 +1575,21 @@ def check(report: rules.Report, root: Path) -> None:
     if task_errors:
         return
 
-    expected = render_markdown(compute(root))
+    computed = compute(root)
+    expected = render_markdown(computed)
     doc_path = root / DOC
     if not doc_path.is_file() or doc_path.read_text(encoding="utf-8") != expected:
         report.add("repo-contributors-doc", doc_path, "differs from what `sync` writes")
+    readme_path = root / README_DOC
+    if readme_path.is_file():
+        current_readme = readme_path.read_text(encoding="utf-8")
+        try:
+            expected_readme = update_readme_text(current_readme, computed)
+        except spec.TaskError as exc:
+            report.add("repo-contributors-doc", readme_path, str(exc))
+        else:
+            if expected_readme is not None and expected_readme != current_readme:
+                report.add("repo-contributors-doc", readme_path, "Contributors section differs from what `sync` writes")
 
 
 def _slugify(raw: str) -> str:
