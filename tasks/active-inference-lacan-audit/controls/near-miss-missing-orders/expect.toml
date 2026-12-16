@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Omits the five additional sequential update permutation orders (seq_ACB through seq_CBA)."
+fails = ["order-sensitivity-audit"]

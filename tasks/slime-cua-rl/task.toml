@@ -17,6 +17,13 @@ workdir = "code/slime"
 release = "admitted"
 packages = ["slime-cua-runtime-0.3.0", "slime-osworld-native-0.1.0"]
 
+[metadata.credits]
+track = "track-a"
+pr = 7
+proposal = 2
+authors = ["Jeffjeno"]
+reviewers = ["Dcx-swjtu"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 

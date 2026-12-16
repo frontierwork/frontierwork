@@ -8,13 +8,13 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import agents, data, packages, rules, spec, sync, text
+from . import agents, credits, data, packages, rules, spec, sync, text
 
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
-    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "REVIEWING.md", "SECURITY.md",
-    "TASK_REVIEW_AUTOMATION.md", "doc", "examples", "frontierwork", "images",
-    "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
+    "CLAUDE.md", "CONTRIBUTING.md", "CONTRIBUTORS.md", "LICENSE", "README.md", "REVIEWING.md",
+    "SECURITY.md", "TASK_REVIEW_AUTOMATION.md", "WHAT_WE_ARE_LOOKING_FOR.md", "contributors.toml", "doc", "examples",
+    "frontierwork", "images", "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
 IGNORE = ".gitignore"
@@ -25,9 +25,11 @@ DOCUMENTS = (
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
+    "CONTRIBUTORS.md",
     "REVIEWING.md",
     "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md",
+    "WHAT_WE_ARE_LOOKING_FOR.md",
     ".gemini/styleguide.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "doc/positioning.md",
@@ -294,6 +296,6 @@ def check_tests(report, root: Path) -> None:
 
 def check(report, root: Path, commands) -> None:
     for run in (check_comments, check_stdlib, check_documents, check_entries, check_ignored, check_pointer,
-                check_packages, agents.check, check_ci, check_rubrics, check_secrets):
+                check_packages, agents.check, check_ci, check_rubrics, credits.check, check_secrets):
         run(report, root)
     check_references(report, root, commands)

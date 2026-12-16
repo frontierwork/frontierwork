@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Skips working.db migration so legacy SQLite session records are omitted."
+fails = ["legacy-guard-and-migration"]

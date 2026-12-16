@@ -1,0 +1,3 @@
+description = "Python 3.12 runtime for LightHermes 0.3.4: openai, anthropic, pyyaml, colorama, and pytest"
+platforms = ["linux/amd64", "linux/arm64"]
+provides = ["lighthermes-python", "pytest"]
