@@ -17,6 +17,12 @@ workdir = "projects/milwaukee-framing"
 release = "candidate"
 packages = ["blender-bonsai-4.2.5"]
 
+[metadata.credits]
+track = "track-a"
+pr = 41
+proposal = 39
+authors = ["Dcx-swjtu"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 
