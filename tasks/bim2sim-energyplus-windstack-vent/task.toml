@@ -17,6 +17,12 @@ workdir = "code/bim2sim"
 release = "candidate"
 packages = ["bim2sim-ep94-0.3.0"]
 
+[metadata.credits]
+track = "track-a"
+pr = 42
+proposal = 36
+authors = ["Dcx-swjtu"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 
