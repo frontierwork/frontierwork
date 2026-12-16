@@ -196,6 +196,10 @@ REPO = {
     "repo-rubrics-valid": lambda r: write(r / "rubrics/bad.toml", '[[criteria]]\nname = ""\n'),
     "repo-contributors": lambda r: write(r / credits.REGISTRY, 'schema_version = 1\nproject = "Demo"\nfreeze_date = "2027-01-31"\n[people.a]\nname = "A"\naffiliations = ["none"]\n'),
     "repo-contributors-doc": lambda r: append(r / credits.DOC, "\nedited\n"),
+    "repo-unique-task-ids": lambda r: (
+        shutil.copytree(EXAMPLE, r / "tasks" / EXAMPLE.name, ignore=IGNORE),
+        shutil.copytree(EXAMPLE, r / "lite" / EXAMPLE.name, ignore=IGNORE),
+    ),
     "repo-no-secrets": lambda r: write(r / "frontierwork/key.txt", "AKIA" + "A" * 16 + "\n"),
     "repo-tests": lambda r: write(r / "tests/test_bad.py",
                                   "import unittest\n\n\nclass Bad(unittest.TestCase):\n"
@@ -271,6 +275,27 @@ class TaskRules(Scratch):
         self.assertNotIn("config-agent-user", validate.validate(task).ids())
         edit(task / TOML, 'user = "agent"', 'user = "ann"')
         self.assertIn("config-agent-user", validate.validate(task).ids())
+
+    def test_lite_directory_release_rules_and_hash_invariance(self):
+        task = self.copy_task("lite-check")
+        tasks_dir = task.parent / "tasks"
+        lite_dir = task.parent / "lite"
+        tasks_dir.mkdir()
+        lite_dir.mkdir()
+        in_tasks = task.rename(tasks_dir / task.name)
+        edit(in_tasks / TOML, 'release = "format-example"', 'release = "candidate"')
+        self.assertEqual(validate.validate(in_tasks).errors, [])
+        before_hash = record.content_hash(in_tasks)
+
+        edit(in_tasks / TOML, 'release = "candidate"', 'release = "lite"')
+        self.assertEqual(validate.validate(in_tasks).ids(), {"config-release-directory"})
+
+        in_lite = in_tasks.rename(lite_dir / in_tasks.name)
+        self.assertEqual(validate.validate(in_lite).errors, [])
+        self.assertEqual(record.content_hash(in_lite), before_hash)
+
+        edit(in_lite / TOML, 'release = "lite"', 'release = "admitted"')
+        self.assertEqual(validate.validate(in_lite).ids(), {"config-release-directory"})
 
 
 class ImageRules(Scratch):

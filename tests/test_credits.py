@@ -75,8 +75,16 @@ roles = ["contributor"]
 """
 
 
-def make_task(root: Path, task_id: str, credits_toml: str, release: str = "admitted") -> Path:
-    task_dir = root / "tasks" / task_id
+def make_task(
+    root: Path,
+    task_id: str,
+    credits_toml: str,
+    release: str = "admitted",
+    *,
+    root_dir: str | None = None,
+) -> Path:
+    parent_name = root_dir or ("lite" if release == "lite" else "tasks")
+    task_dir = root / parent_name / task_id
     body = (
         'schema_version = "1.4"\n\n'
         "[task]\n"
@@ -484,6 +492,70 @@ reviewers = ["lead-a"]
         credits.check(drifted, root)
         self.assertIn("repo-contributors-doc", drifted.ids())
 
+    def test_lite_tasks_award_zero_points_and_list_in_acknowledgements(self):
+        root = self.repo()
+        make_task(
+            root,
+            "easy-lite",
+            """[metadata.credits]
+track = "track-a"
+pr = 51
+authors = ["bob"]
+reviewers = ["dave"]
+""",
+            release="lite",
+        )
+        make_task(root, "bare-lite", "", release="lite")
+        report = credits.compute(root)
+        by_id = {s.person.id: s for s in report.standings}
+
+        self.assertEqual(len(report.lite_tasks), 2)
+        self.assertIn("bob", by_id)
+        self.assertAlmostEqual(by_id["bob"].total_points, 0.0)
+        self.assertAlmostEqual(by_id["bob"].track_a_points, 0.0)
+        self.assertEqual(by_id["bob"].merged_tasks, [])
+        self.assertEqual(by_id["bob"].lite_tasks, ["easy-lite"])
+        self.assertFalse(by_id["bob"].review_eligible)
+        self.assertEqual(by_id["bob"].tier, "Acknowledgements")
+        self.assertEqual([s.person.id for s in report.acknowledgements], ["bob"])
+        self.assertEqual(report.core, [])
+        self.assertEqual(report.contributors, [])
+        self.assertNotIn("dave", by_id)
+
+        md = credits.render_markdown(report)
+        self.assertIn("2 lite tasks (0 pts)", md)
+        self.assertIn("## Lite Tasks (0 pts · Acknowledgements)", md)
+        self.assertIn("[easy-lite](lite/easy-lite/)", md)
+        self.assertIn("[bare-lite](lite/bare-lite/)", md)
+        self.assertIn("Lite task: easy-lite (0 pts)", md)
+
+        readme_block = credits.render_readme_contributors(report)
+        self.assertIn("**Acknowledgements:** Bob Contributor", readme_block)
+        self.assertNotIn(">Contributors<", readme_block)
+
+        tex = credits.render_latex(report)
+        self.assertIn("Bob Contributor", tex)
+        self.assertIn(r"\paragraph{Acknowledgements}", tex)
+
+        parsed = json.loads(credits.render_json(report))
+        self.assertEqual(parsed["summary"]["lite_tasks"], 2)
+        self.assertEqual(len(parsed["lite_tasks"]), 2)
+        self.assertEqual(parsed["lite_tasks"][0]["points"], 0.0)
+        bob_json = next(p for p in parsed["people"] if p["id"] == "bob")
+        self.assertEqual(bob_json["lite_tasks"], ["easy-lite"])
+        self.assertEqual(bob_json["points"]["total"], 0.0)
+
+        rows = list(csv.DictReader(io.StringIO(credits.render_people_csv(report))))
+        bob_csv = next(r for r in rows if r["id"] == "bob")
+        self.assertEqual(bob_csv["total_points"], "0")
+        self.assertEqual(bob_csv["merged_tasks"], "0")
+        self.assertEqual(bob_csv["lite_task_ids"], "easy-lite")
+
+        clean = rules.Report(root, ".")
+        sync.sync_contributor_docs(root)
+        credits.check(clean, root)
+        self.assertEqual(clean.errors, [])
+
 
 class CreditsValidation(Scratch):
     def repo(self, registry_text: str = BASE_REGISTRY) -> Path:
@@ -532,6 +604,37 @@ class CreditsValidation(Scratch):
                 task_dir = make_task(root, f"bad-{label}", block)
                 errs = self.check_task_errors(root, task_dir)
                 self.assertTrue(errs, label)
+
+        lite_ok = make_task(root, "lite-no-credits", "", release="lite")
+        self.assertEqual(self.check_task_errors(root, lite_ok), [])
+
+        lite_bonus = make_task(
+            root,
+            "lite-with-bonus",
+            """[metadata.credits]
+track = "track-a"
+authors = ["alice"]
+
+[metadata.credits.bonus]
+points = 2.0
+reason = "Should be forbidden on lite"
+approved_by = "lead-a"
+""",
+            release="lite",
+        )
+        bonus_errs = self.check_task_errors(root, lite_bonus)
+        self.assertTrue(any("0 points" in e for e in bonus_errs), bonus_errs)
+
+        lite_ghost = make_task(
+            root,
+            "lite-ghost",
+            """[metadata.credits]
+track = "track-a"
+authors = ["ghost"]
+""",
+            release="lite",
+        )
+        self.assertTrue(self.check_task_errors(root, lite_ghost))
 
     def test_credits_do_not_change_admission_content_hash(self):
         task = self.copy_task("hash-check")
