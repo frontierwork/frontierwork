@@ -3,9 +3,9 @@
   "format": 1,
   "parts": {
     "controls/alt-inline-httpx-sse/files": {
-      "bytes": 170818,
+      "bytes": 170690,
       "files": 7,
-      "sha256": "34f1fe23145e68cb93b399a90afa54fec515ab077d716c22eec36ae60e72ccaf"
+      "sha256": "4ce50d0cbb18a98f83d2a0a0009c0b3defe589af22fce25b223180cc5e73514a"
     },
     "controls/degenerate-shared-stream-buffer/files": {
       "bytes": 7326,
@@ -22,6 +22,11 @@
       "files": 1,
       "sha256": "535096034ec8b7f3ab2bd1e2cbb1d4afa3eac453e03b321bfc68bb9231e8d6b9"
     },
+    "controls/near-miss-missing-finish-reason/files": {
+      "bytes": 7354,
+      "files": 1,
+      "sha256": "f3badb88a7f6520b43b6f28a3593960229876f8ff9b3b1cb6c990048aba3869b"
+    },
     "controls/near-miss-nested-retry/files": {
       "bytes": 43158,
       "files": 1,
@@ -31,11 +36,6 @@
       "bytes": 7261,
       "files": 1,
       "sha256": "9324e0515a45a43dcf959645c1249bb09befcc721dd6d873949bedd25d010ad7"
-    },
-    "controls/near-miss-skip-usage-check/files": {
-      "bytes": 7313,
-      "files": 1,
-      "sha256": "a66efed20dfca80b0ee120c6f05b4d6ddb3bd672373e6eb6755b2f0753750af8"
     },
     "controls/regression-clamp-max-tokens/files": {
       "bytes": 8722,

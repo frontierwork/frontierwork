@@ -17,6 +17,12 @@ workdir = "code/replay-eval"
 release = "candidate"
 packages = ["vericua-runtime-0.1.0"]
 
+[metadata.credits]
+track = "track-a"
+pr = 49
+proposal = 45
+authors = ["sxw1174"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 

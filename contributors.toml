@@ -36,3 +36,10 @@ affiliations = ["Wuhan University", "Shanghai Innovation Institute"]
 orcid = "0009-0002-8512-3810"
 profile = "https://orcid.org/0009-0002-8512-3810"
 roles = ["contributor"]
+
+[people.sxw1174]
+name = "Xuanwei Shi"
+github = "sxw1174"
+affiliations = ["Tsinghua University"]
+profile = "https://github.com/sxw1174"
+roles = ["contributor"]

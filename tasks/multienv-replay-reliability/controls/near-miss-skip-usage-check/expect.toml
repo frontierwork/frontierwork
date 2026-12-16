@@ -1,4 +1,0 @@
-kind = "near-miss"
-base = "reference"
-note = "Accepts SSE streams missing final usage chunk instead of rejecting them."
-fails = ["strict-stream-validation"]
