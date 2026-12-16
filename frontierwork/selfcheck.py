@@ -13,7 +13,7 @@ from . import agents, credits, data, packages, rules, spec, sync, text
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
     "CLAUDE.md", "CONTRIBUTING.md", "CONTRIBUTORS.md", "LICENSE", "README.md", "REVIEWING.md",
-    "SECURITY.md", "TASK_REVIEW_AUTOMATION.md", "contributors.toml", "doc", "examples",
+    "SECURITY.md", "TASK_REVIEW_AUTOMATION.md", "WHAT_WE_ARE_LOOKING_FOR.md", "contributors.toml", "doc", "examples",
     "frontierwork", "images", "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
@@ -29,6 +29,7 @@ DOCUMENTS = (
     "REVIEWING.md",
     "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md",
+    "WHAT_WE_ARE_LOOKING_FOR.md",
     ".gemini/styleguide.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "doc/positioning.md",
