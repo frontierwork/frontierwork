@@ -947,8 +947,7 @@ def push_admitted_release_commit(
             from frontierwork import sync as fw_sync
 
             try:
-                if fw_sync.sync_contributors(work):
-                    staged.append(fw_credits.DOC)
+                staged.extend(fw_sync.sync_contributor_docs(work))
             except fw_spec.TaskError as exc:
                 raise LandStepError(f"Failed to regenerate `{fw_credits.DOC}` after setting release = \"admitted\": {exc}")
 
