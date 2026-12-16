@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Retains a relative from-import of retired active_memory inside lighthermes/core.py."
+fails = ["core-decoupled-and-legacy-retired"]
