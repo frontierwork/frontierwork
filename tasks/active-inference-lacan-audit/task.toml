@@ -17,6 +17,14 @@ workdir = "code/active-inference-lacan"
 release = "admitted"
 packages = ["numpy-2.2.6"]
 
+[metadata.credits]
+track = "track-b"
+pr = 26
+proposal = 17
+providers = ["1105623876"]
+packagers = ["Jeffjeno"]
+reviewers = ["Dcx-swjtu"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 

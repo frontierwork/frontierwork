@@ -35,6 +35,7 @@ _TASK = {
     "config-release-directory": "a task under examples/ has release format-example; a task under tasks/ has candidate or admitted",
     "config-packages": "[metadata].packages lists ids of directories under images/linux/packages/; add the package there first",
     "config-healthcheck": "[environment.healthcheck].command is /opt/fw-env/ready.sh when environment/ready.sh exists and is absent otherwise",
+    "config-credits": "[metadata.credits] follows the 10-point conservation rules and references registered people in contributors.toml; required on admitted tasks",
     "env-workspace": "environment/workspace/ holds the working directory as it stood when the request arrived",
     "env-no-tests-image": "tests/ has no Dockerfile; constraints are checked in the container the agent used",
     "env-entries": "environment/ holds only Dockerfile, .dockerignore, entrypoint.sh, workspace/ and the pair setup.sh and ready.sh; software goes into images/linux/packages/",
@@ -116,6 +117,8 @@ _REPO = {
     "repo-agents-described": "images/agents.toml gives each agent a default version of three numbers, a command, an absolute target directory, an https url that names the latest version and, for linux/amd64 and linux/arm64, its files, the command among them, each with an https url holding {version}",
     "repo-ci-check": ".github/workflows/check.yml is exactly what `python3 -m frontierwork sync` writes and only allowlisted automation workflows exist under .github/workflows/",
     "repo-rubrics-valid": "every TOML rubric under rubrics/ defines a non-empty [[criteria]] list with unique non-empty name, description and guidance",
+    "repo-contributors": "contributors.toml is valid, stores no private emails, and gives every person a name and normalized affiliations",
+    "repo-contributors-doc": "CONTRIBUTORS.md is exactly what `python3 -m frontierwork sync` writes from contributors.toml and admitted tasks",
     "repo-no-secrets": "no file holds a private key, an access token, an API key or an absolute path under /Users; remove it and rotate the credential",
     "repo-tests": "`python3 -m unittest discover -s tests` passes",
 }
