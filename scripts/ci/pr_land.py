@@ -938,6 +938,19 @@ def push_admitted_release_commit(
         if not val_ok:
             raise LandStepError(val_err)
 
+        staged = [f"tasks/{task_id}/task.toml"]
+        if (work / "contributors.toml").is_file():
+            if str(repo_root) not in sys.path:
+                sys.path.insert(0, str(repo_root))
+            from frontierwork import credits as fw_credits
+            from frontierwork import spec as fw_spec
+            from frontierwork import sync as fw_sync
+
+            try:
+                staged.extend(fw_sync.sync_contributor_docs(work))
+            except fw_spec.TaskError as exc:
+                raise LandStepError(f"Failed to regenerate `{fw_credits.DOC}` after setting release = \"admitted\": {exc}")
+
         subprocess.run(["git", "config", "user.name", "frontierwork-bot"], cwd=work, check=True, env=git_env)
         subprocess.run(
             ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
@@ -945,7 +958,7 @@ def push_admitted_release_commit(
             check=True,
             env=git_env,
         )
-        subprocess.run(["git", "add", f"tasks/{task_id}/task.toml"], cwd=work, check=True, env=git_env)
+        subprocess.run(["git", "add", *staged], cwd=work, check=True, env=git_env)
         subprocess.run(
             ["git", "commit", "-m", f"chore(tasks): mark {task_id} as admitted"],
             cwd=work,

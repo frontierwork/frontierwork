@@ -312,7 +312,7 @@ def _hf_token() -> str:
 
 def _resolve_url(repo_id: str, revision: str, task_id: str, filename: str) -> str:
     endpoint = os.environ.get("HF_ENDPOINT", HF_ENDPOINT).rstrip("/")
-    rev = urllib.parse.quote(revision, safe="/")
+    rev = urllib.parse.quote(revision, safe="")
     return f"{endpoint}/datasets/{repo_id}/resolve/{rev}/{task_id}/{filename}"
 
 
