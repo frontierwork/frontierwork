@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from . import data, image, packages, rules, spec, sync, text
+from . import credits, data, image, packages, rules, spec, sync, text
 
 PLACEHOLDER_RE = re.compile(r"__[A-Z][A-Za-z_]*__")
 GRADER_WORDS_RE = re.compile(
@@ -95,6 +95,7 @@ def _check_config(task, r):
             for name in declared:
                 if name not in known:
                     r.add("config-packages", toml, f"{name!r} is not in the library")
+    credits.check_task(r, task)
 
 
 def _check_environment(task, r):
