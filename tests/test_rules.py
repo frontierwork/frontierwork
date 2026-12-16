@@ -662,7 +662,7 @@ class DataRules(Scratch):
             shutil.rmtree(self.path / rel)
         restored_pr = data.restore(self.path, revision="refs/pr/7", opener=opener)
         self.assertEqual(sorted(restored_pr), sorted(kept))
-        self.assertTrue(any(u.endswith(f"/resolve/refs/pr/7/{self.path.name}/{data.ADMIT_ARCHIVE}") for u in opened))
+        self.assertTrue(any(u.endswith(f"/resolve/refs%2Fpr%2F7/{self.path.name}/{data.ADMIT_ARCHIVE}") for u in opened))
         self.assertFalse((cache_dir / data.ADMIT_ARCHIVE).is_file())
 
     def test_restore_refuses_a_directory_that_differs(self):
