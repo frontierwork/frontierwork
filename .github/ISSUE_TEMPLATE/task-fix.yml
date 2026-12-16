@@ -8,7 +8,7 @@ body:
     id: task_id
     attributes:
       label: Task ID
-      description: Directory name under tasks/ (for example, vibclean-hum).
+      description: Directory name under tasks/ or lite/ (for example, vibclean-hum).
       placeholder: my-task-id
     validations:
       required: true

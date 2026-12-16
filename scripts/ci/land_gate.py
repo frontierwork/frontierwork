@@ -81,13 +81,14 @@ def _new_task_ids(files: list[dict], task_ids: list[str], existing: set[str]) ->
     return new_ids
 
 
-def _required_hf_paths(task_id: str, data_json: dict) -> tuple[bool, list[str], str]:
+def _required_hf_paths(task_id: str, data_json: dict, *, task_root: str = "tasks") -> tuple[bool, list[str], str]:
+    task_path = f"{task_root}/{task_id}"
     parts = data_json.get("parts")
     if not isinstance(parts, dict) or not parts:
-        return False, [], f"❌ Malformed `tasks/{task_id}/data.json` (missing non-empty `parts`)"
+        return False, [], f"❌ Malformed `{task_path}/data.json` (missing non-empty `parts`)"
     for rel, entry in sorted(parts.items()):
         if not isinstance(entry, dict) or not str(entry.get("sha256") or "").strip():
-            return False, [], f"❌ Malformed `tasks/{task_id}/data.json` (missing `sha256` for `{rel}`)"
+            return False, [], f"❌ Malformed `{task_path}/data.json` (missing `sha256` for `{rel}`)"
     paths = [f"{task_id}/manifest.json"]
     if any(rel in RUNTIME_PARTS for rel in parts):
         paths.append(f"{task_id}/runtime.tar.zst")
@@ -101,9 +102,10 @@ def _verify_hf_main_tree_fallback(
     data_json: dict,
     hf_repo: str,
     *,
+    task_root: str = "tasks",
     opener=None,
 ) -> tuple[bool, str]:
-    parts_ok, required_paths, parts_err = _required_hf_paths(task_id, data_json)
+    parts_ok, required_paths, parts_err = _required_hf_paths(task_id, data_json, task_root=task_root)
     if not parts_ok:
         return False, parts_err
     url = f"{pr_overview.HF_ENDPOINT}/api/datasets/{hf_repo}/tree/main/{urllib.parse.quote(task_id, safe='')}"
@@ -146,6 +148,7 @@ def _verify_hf_main(
     task_id: str,
     data_json: dict,
     *,
+    task_root: str = "tasks",
     hf_repo: str = pr_overview.DEFAULT_HF_REPO,
     hf_token: str = "",
     is_fork: bool = False,
@@ -172,7 +175,7 @@ def _verify_hf_main(
     if ok:
         return True, msg
     if is_fork and not hf_token and probe_state["http_error"] in (401, 403):
-        return _verify_hf_main_tree_fallback(task_id, data_json, hf_repo, opener=raw_open)
+        return _verify_hf_main_tree_fallback(task_id, data_json, hf_repo, task_root=task_root, opener=raw_open)
     return False, msg
 
 
@@ -183,37 +186,40 @@ def _check_task_land_ready(
     gh_token: str,
     hf_token: str,
     *,
+    task_root: str = "tasks",
     is_fork: bool = False,
     api_fn=None,
     hf_opener=None,
 ) -> dict:
     call = api_fn or gh_api
+    task_path = f"{task_root}/{task_id}"
+    expected_release = "lite" if task_root == "lite" else "admitted"
     t_status, toml_text, t_err = _fetch_file_strict(
-        repo, f"tasks/{task_id}/task.toml", head_sha, gh_token, api_fn=call
+        repo, f"{task_path}/task.toml", head_sha, gh_token, api_fn=call
     )
     if t_status == "missing":
         release_ok = False
-        release_msg = f"❌ Missing `tasks/{task_id}/task.toml` at `{head_sha[:7]}`"
+        release_msg = f"❌ Missing `{task_path}/task.toml` at `{head_sha[:7]}`"
     elif t_status == "error" or toml_text is None:
         release_ok = False
-        release_msg = f"❌ {t_err or f'Could not fetch `tasks/{task_id}/task.toml`'}"
+        release_msg = f"❌ {t_err or f'Could not fetch `{task_path}/task.toml`'}"
     else:
         try:
             cfg = tomllib.loads(toml_text)
             release = str((cfg.get("metadata") or {}).get("release") or "")
-            if release == "admitted":
+            if release == expected_release:
                 release_ok = True
-                release_msg = '✅ `metadata.release = "admitted"`'
+                release_msg = f'✅ `metadata.release = "{expected_release}"`'
             else:
                 shown = release or "missing"
                 release_ok = False
-                release_msg = f'❌ `metadata.release = "{shown}"` (expected `"admitted"`)'
+                release_msg = f'❌ `metadata.release = "{shown}"` (expected `"{expected_release}"`)'
         except Exception as exc:
             release_ok = False
-            release_msg = f"❌ Failed to parse `tasks/{task_id}/task.toml` ({type(exc).__name__})"
+            release_msg = f"❌ Failed to parse `{task_path}/task.toml` ({type(exc).__name__})"
 
     d_status, data_text, d_err = _fetch_file_strict(
-        repo, f"tasks/{task_id}/data.json", head_sha, gh_token, api_fn=call
+        repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=call
     )
     if d_status == "missing":
         has_data = False
@@ -222,7 +228,7 @@ def _check_task_land_ready(
     elif d_status == "error" or data_text is None:
         has_data = True
         hf_ok = False
-        hf_msg = f"❌ {d_err or f'Could not fetch `tasks/{task_id}/data.json`'}"
+        hf_msg = f"❌ {d_err or f'Could not fetch `{task_path}/data.json`'}"
     else:
         has_data = True
         try:
@@ -232,6 +238,7 @@ def _check_task_land_ready(
             hf_ok, hf_msg = _verify_hf_main(
                 task_id,
                 dobj,
+                task_root=task_root,
                 hf_repo=pr_overview.DEFAULT_HF_REPO,
                 hf_token=hf_token,
                 is_fork=is_fork,
@@ -239,10 +246,13 @@ def _check_task_land_ready(
             )
         except Exception as exc:
             hf_ok = False
-            hf_msg = f"❌ Malformed `tasks/{task_id}/data.json` ({type(exc).__name__})"
+            hf_msg = f"❌ Malformed `{task_path}/data.json` ({type(exc).__name__})"
 
     return {
         "task_id": task_id,
+        "task_root": task_root,
+        "task_path": task_path,
+        "expected_release": expected_release,
         "ok": release_ok and hf_ok,
         "release_ok": release_ok,
         "release_msg": release_msg,
@@ -271,16 +281,25 @@ def run_gate(
             "ok": False,
             "pr_kind": "unknown",
             "task_ids": [],
+            "task_paths": [],
             "results": [],
             "error": files_err,
         }
-    existing = pr_overview.existing_tasks_on_base(base_root)
+    existing_roots = pr_overview.existing_task_roots_on_base(base_root)
+    existing = set(existing_roots)
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
-    if pr_kind != "new task":
+    roots = pr_overview.task_roots_in_files(files)
+    moved_tids = [
+        tid
+        for tid in task_ids
+        if tid in existing_roots and roots.get(tid) and roots[tid] != existing_roots[tid]
+    ]
+    if pr_kind != "new task" and not moved_tids:
         return {
             "ok": True,
             "pr_kind": pr_kind,
             "task_ids": task_ids,
+            "task_paths": [f"{roots.get(tid, 'tasks')}/{tid}" for tid in task_ids],
             "results": [],
             "error": "",
         }
@@ -289,10 +308,11 @@ def run_gate(
             "ok": False,
             "pr_kind": pr_kind,
             "task_ids": task_ids,
+            "task_paths": [f"{roots.get(tid, 'tasks')}/{tid}" for tid in task_ids],
             "results": [],
             "error": "Missing `head_sha` on pull request",
         }
-    new_tids = _new_task_ids(files, task_ids, existing)
+    target_tids = _new_task_ids(files, task_ids, existing) if pr_kind == "new task" else moved_tids
     results = [
         _check_task_land_ready(
             repo,
@@ -300,17 +320,19 @@ def run_gate(
             head_sha,
             token,
             hf_token,
+            task_root=roots.get(tid, "tasks"),
             is_fork=is_fork,
             api_fn=call,
             hf_opener=hf_opener,
         )
-        for tid in new_tids
+        for tid in target_tids
     ]
     all_ok = bool(results) and all(item["ok"] for item in results)
     return {
         "ok": all_ok,
         "pr_kind": pr_kind,
-        "task_ids": new_tids,
+        "task_ids": target_tids,
+        "task_paths": [item["task_path"] for item in results],
         "results": results,
         "error": "",
     }
@@ -318,8 +340,8 @@ def run_gate(
 
 def render_summary(res: dict) -> list[str]:
     pr_kind = str(res.get("pr_kind") or "unknown")
-    task_ids = res.get("task_ids") or []
-    tasks_note = ", ".join(f"`tasks/{t}`" for t in task_ids) if task_ids else "none"
+    task_paths = res.get("task_paths") or [f"tasks/{t}" for t in (res.get("task_ids") or [])]
+    tasks_note = ", ".join(f"`{p}`" for p in task_paths) if task_paths else "none"
     lines = [
         "### Land Gate",
         "",
@@ -329,12 +351,12 @@ def render_summary(res: dict) -> list[str]:
     if res.get("error"):
         lines.append(f"- **Result**: ❌ Blocked ({res['error']})")
         return lines
-    if pr_kind != "new task":
+    if not res.get("results"):
         lines.append("- **Result**: ✅ Not a `new task` PR (raw merge allowed once required checks pass)")
         return lines
     lines.append(
         "- **Result**: "
-        + ("✅ Ready to merge (all new tasks admitted and verified on HF `main`)" if res.get("ok") else "❌ Locked until `/land` completes")
+        + ("✅ Ready to merge (release verified and matched on HF `main`)" if res.get("ok") else "❌ Locked until `/land` completes")
     )
     lines.extend([
         "",
@@ -342,15 +364,16 @@ def render_summary(res: dict) -> list[str]:
         "|---|---|---|---|",
     ])
     for item in res.get("results") or []:
+        tpath = item.get("task_path") or f"tasks/{item['task_id']}"
         lines.append(
-            f"| `tasks/{item['task_id']}` | {item['release_msg']} | {item['hf_msg']} | {'✅' if item['ok'] else '❌'} |"
+            f"| `{tpath}` | {item['release_msg']} | {item['hf_msg']} | {'✅' if item['ok'] else '❌'} |"
         )
     if not res.get("ok"):
         lines.extend([
             "",
             "Raw **Merge** is intentionally locked for `new task` PRs until reviewer `APPROVE` -> provider `/confirm` -> "
-            "Maintainer `/land` merges external data onto `frontierwork/frontierwork-data` `main` and flips "
-            '`[metadata].release = "admitted"`.',
+            "Maintainer `/land` (Core `tasks/`, `release = \"admitted\"`) or `/land --lite` (Lite `lite/`, `release = \"lite\"`, 0 pts) "
+            "merges external data onto `frontierwork/frontierwork-data` `main` and updates release metadata.",
         ])
     return lines
 
