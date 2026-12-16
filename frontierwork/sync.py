@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import image, record, spec
+from . import credits, image, record, spec
 
 EXECUTABLE = ("test.sh", "solve.sh", "entrypoint.sh")
 CARD = "README.md"
@@ -32,6 +32,14 @@ def sync_workflow(root: Path = spec.REPO_ROOT) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(WORKFLOW_TEXT, encoding="utf-8")
     return True
+
+
+def sync_contributors(root: Path = spec.REPO_ROOT) -> bool:
+    return credits.sync_doc(root)
+
+
+def sync_contributor_docs(root: Path = spec.REPO_ROOT) -> list[str]:
+    return credits.sync_docs(root)
 
 
 def _cell(value) -> str:

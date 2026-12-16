@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Independent clean-room refactor using a single persistence module, vault.sqlite3 with different table names, LocalShell process-group runner, and complete deletion of retired active_memory, evolution, and legacy memory modules."
