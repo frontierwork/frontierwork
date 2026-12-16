@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import EXAMPLE, IGNORE, Scratch, append, cli, edit, graded, ideal, rule_ids, sub, write
 
-from frontierwork import agents, data, image, record, replay, rules, selfcheck, spec, sync, validate
+from frontierwork import agents, credits, data, image, record, replay, rules, selfcheck, spec, sync, validate
 
 TOML = "task.toml"
 CONSTRAINTS = "tests/constraints.toml"
@@ -110,6 +110,7 @@ TASK = {
     "env-hooks-no-grading": grading_hook,
     "env-hooks-neutral-names": evaluation_hook,
     "config-healthcheck": undeclared_ready,
+    "config-credits": lambda t: append(t / TOML, '\n[metadata.credits]\ntrack = "invalid"\n'),
     "config-agent-user": lambda t: edit(t / TOML, "[agent]\n", '[agent]\nuser = "agent"\n'),
     "request-message": lambda t: write(t / MESSAGE, ""),
     "request-message-grading": lambda t: append(t / MESSAGE, "\nRun /tests/grade.py to check.\n"),
@@ -193,6 +194,8 @@ REPO = {
     "repo-agents-described": lambda r: sub(r / agents.SOURCES, r"\{version\}", "1.2.3"),
     "repo-ci-check": lambda r: append(r / ".github/workflows/check.yml", "  - run: pytest\n"),
     "repo-rubrics-valid": lambda r: write(r / "rubrics/bad.toml", '[[criteria]]\nname = ""\n'),
+    "repo-contributors": lambda r: write(r / credits.REGISTRY, 'schema_version = 1\nproject = "Demo"\nfreeze_date = "2027-01-31"\n[people.a]\nname = "A"\naffiliations = ["none"]\n'),
+    "repo-contributors-doc": lambda r: append(r / credits.DOC, "\nedited\n"),
     "repo-no-secrets": lambda r: write(r / "frontierwork/key.txt", "AKIA" + "A" * 16 + "\n"),
     "repo-tests": lambda r: write(r / "tests/test_bad.py",
                                   "import unittest\n\n\nclass Bad(unittest.TestCase):\n"
@@ -297,13 +300,20 @@ class RepoRules(Scratch):
         write(root / sync.WORKFLOW, sync.WORKFLOW_TEXT)
         write(root / selfcheck.IGNORE, "".join(f"/{name}/\n" for name in selfcheck.LOCAL))
         write(root / agents.SOURCES, (spec.REPO_ROOT / agents.SOURCES).read_text(encoding="utf-8"))
+        write(
+            root / credits.REGISTRY,
+            'schema_version = 1\nproject = "Demo"\nfreeze_date = "2027-01-31"\n\n'
+            '[people.lead]\nname = "Lead One"\ngithub = "lead-one"\n'
+            'affiliations = ["Demo University"]\ntier_override = "lead"\nroles = ["maintainer"]\n',
+        )
+        sync.sync_contributors(root)
         write(root / "tests/test_ok.py",
               "import unittest\n\n\nclass Ok(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
         return root
 
     def found(self, root: Path) -> set:
         report = rules.Report(root, ".")
-        selfcheck.check(report, root, ("check",))
+        selfcheck.check(report, root, ("check", "sync", "credits"))
         selfcheck.check_tests(report, root)
         return report.ids()
 

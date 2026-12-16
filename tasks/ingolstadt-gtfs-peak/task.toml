@@ -17,6 +17,13 @@ workdir = "code/ingolstadt"
 release = "admitted"
 packages = ["sumo-1.19.0"]
 
+[metadata.credits]
+track = "track-a"
+pr = 15
+proposal = 6
+authors = ["Dcx-swjtu"]
+reviewers = ["Jeffjeno"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 

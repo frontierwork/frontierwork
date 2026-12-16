@@ -17,6 +17,14 @@ workdir = "code/lighthermes"
 release = "admitted"
 packages = ["lighthermes-runtime-0.3.4"]
 
+[metadata.credits]
+track = "track-b"
+pr = 18
+proposal = 13
+providers = ["1105623876"]
+packagers = ["Jeffjeno"]
+reviewers = ["Dcx-swjtu"]
+
 [metadata.harbor.lint]
 ignore = ["shared-verifier"]
 
