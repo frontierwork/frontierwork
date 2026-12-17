@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      lite:
+        description: Land task into lite/ with release = "lite" (0 credit points, Acknowledgements only)
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -39,6 +44,7 @@ jobs:
       should_run: ${{ steps.check.outputs.should_run }}
       pr_number: ${{ steps.check.outputs.pr_number }}
       dry_run: ${{ steps.check.outputs.dry_run }}
+      lite: ${{ steps.check.outputs.lite }}
       actor: ${{ steps.check.outputs.actor }}
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +92,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           DRY_RUN: ${{ needs.gate.outputs.dry_run }}
+          LAND_LITE: ${{ needs.gate.outputs.lite }}
           LAND_ACTOR: ${{ needs.gate.outputs.actor }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 -B scripts/ci/pr_land.py --mode land

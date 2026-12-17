@@ -13,8 +13,8 @@ from . import agents, credits, data, packages, rules, spec, sync, text
 ENTRIES = (
     ".git", ".github", ".gitignore", ".claude", ".gemini", "AGENTS.md", "CITATION.cff",
     "CLAUDE.md", "CONTRIBUTING.md", "CONTRIBUTORS.md", "LICENSE", "README.md", "REVIEWING.md",
-    "SECURITY.md", "TASK_REVIEW_AUTOMATION.md", "contributors.toml", "doc", "examples",
-    "frontierwork", "images", "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
+    "SECURITY.md", "TASK_REVIEW_AUTOMATION.md", "WHAT_WE_ARE_LOOKING_FOR.md", "contributors.toml", "doc", "examples",
+    "frontierwork", "images", "lite", "pyproject.toml", "rubrics", "scripts", "skills", "tasks", "tests",
 )
 LOCAL = (".venv", ".pytest_cache", ".env", "jobs", "outputs", "exports", "raw_tasks", "cache")
 IGNORE = ".gitignore"
@@ -29,6 +29,7 @@ DOCUMENTS = (
     "REVIEWING.md",
     "SECURITY.md",
     "TASK_REVIEW_AUTOMATION.md",
+    "WHAT_WE_ARE_LOOKING_FOR.md",
     ".gemini/styleguide.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "doc/positioning.md",
@@ -39,6 +40,7 @@ DOCUMENTS = (
     "rubrics/task-proposal.md",
     "rubrics/cheat-trial.md",
     "tasks/README.md",
+    "lite/README.md",
     "skills/cheat-audit/SKILL.md",
     "skills/cheat-audit/references/operating-loop.md",
     "skills/cheat-audit/references/shortcut-taxonomy.md",
@@ -225,6 +227,20 @@ def check_references(report, root: Path, commands) -> None:
                 report.add("repo-doc-paths", path, token)
 
 
+def check_unique_task_ids(report, root: Path) -> None:
+    seen: dict[str, Path] = {}
+    for task_dir in spec.all_tasks(root):
+        previous = seen.get(task_dir.name)
+        if previous is not None:
+            report.add(
+                "repo-unique-task-ids",
+                task_dir,
+                f"also exists at {previous.relative_to(root).as_posix()}",
+            )
+        else:
+            seen[task_dir.name] = task_dir
+
+
 def check_packages(report, root: Path) -> None:
     used = set()
     for task_dir in spec.all_tasks(root):
@@ -295,6 +311,6 @@ def check_tests(report, root: Path) -> None:
 
 def check(report, root: Path, commands) -> None:
     for run in (check_comments, check_stdlib, check_documents, check_entries, check_ignored, check_pointer,
-                check_packages, agents.check, check_ci, check_rubrics, credits.check, check_secrets):
+                check_unique_task_ids, check_packages, agents.check, check_ci, check_rubrics, credits.check, check_secrets):
         run(report, root)
     check_references(report, root, commands)

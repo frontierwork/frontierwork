@@ -32,8 +32,9 @@ def run_gate(
     files = pr_overview._list_pr_files(repo, pr_number, token)
     existing = pr_overview.existing_tasks_on_base(base_root)
     task_ids, pr_kind, labels = pr_overview.classify_pr(files, existing_tasks=existing)
+    roots = pr_overview.task_roots_in_files(files)
     ok, status_msg = pr_overview.evaluate_proposal_link(repo, pr_body, pr_kind, token)
-    return ok, pr_kind, status_msg, task_ids
+    return ok, pr_kind, status_msg, [f"{roots.get(t, 'tasks')}/{t}" for t in task_ids]
 
 
 def main() -> int:
@@ -50,13 +51,13 @@ def main() -> int:
     pr_number = int(pr["number"])
     pr_body = str(pr.get("body") or "")
 
-    ok, pr_kind, status_msg, task_ids = run_gate(
+    ok, pr_kind, status_msg, task_paths = run_gate(
         repo=repo,
         pr_number=pr_number,
         pr_body=pr_body,
         token=token,
     )
-    tasks_note = ", ".join(f"`tasks/{t}`" for t in task_ids) if task_ids else "none"
+    tasks_note = ", ".join(f"`{p}`" for p in task_paths) if task_paths else "none"
     summary_lines = [
         "### Proposal Gate",
         "",

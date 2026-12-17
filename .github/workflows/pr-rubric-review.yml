@@ -90,6 +90,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             tasks
+            lite
           sparse-checkout-cone-mode: true
       - uses: actions/setup-python@v5
         with:

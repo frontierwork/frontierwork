@@ -95,6 +95,7 @@ def render_confirm_comment(
     actor: str,
     delegate: str = "",
     task_id: str = "",
+    task_path: str = "",
     proposal_number: int | None = None,
 ) -> str:
     marker = format_confirm_marker(head_sha, actor, delegate)
@@ -108,15 +109,16 @@ def render_confirm_comment(
         f"Provider confirmation recorded by {who} for PR #{pr_number} at exact commit `{head_sha}`.",
         "",
     ]
-    if task_id:
-        lines.append(f"- **Task**: `tasks/{task_id}`")
+    shown_path = task_path or (f"tasks/{task_id}" if task_id else "")
+    if shown_path:
+        lines.append(f"- **Task**: `{shown_path}`")
     if proposal_number:
         lines.append(f"- **Linked Proposal**: `#{proposal_number}`")
     lines.extend([
         f"- **Confirmed Commit (`head_sha`)**: `{head_sha}`",
         "- **State Label**: `ready`",
         "",
-        "Maintainers (`maintain`/`admin`) can now run `/land --dry-run` or `/land` to execute the atomic merge workflow. "
+        "Maintainers (`maintain`/`admin`) can now run `/land --dry-run`, `/land`, or `/land --lite` to execute the atomic merge workflow. "
         "Pushing any new commit to this PR automatically invalidates this confirmation.",
     ])
     return "\n".join(lines).strip() + "\n"
@@ -259,11 +261,13 @@ def process_confirm_event(
     )
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+    roots = pr_overview.task_roots_in_files(files)
     if pr_kind == "new task":
         new_task_ids, _, _ = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
         task_id = new_task_ids[0] if len(new_task_ids) == 1 else (task_ids[0] if task_ids else "")
     else:
         task_id = task_ids[0] if task_ids else ""
+    task_path = f"{roots.get(task_id, 'tasks')}/{task_id}" if task_id else ""
 
     _react(repo, comment_id, "+1", token, api_fn=api_fn)
     confirm_md = render_confirm_comment(
@@ -272,6 +276,7 @@ def process_confirm_event(
         actor=actor,
         delegate=delegate,
         task_id=task_id,
+        task_path=task_path,
         proposal_number=proposal_number,
     )
     post_canary_comment(repo, pr_number, confirm_md, token, api_fn=api_fn)
@@ -289,6 +294,7 @@ def process_confirm_event(
                     actor=actor,
                     delegate=delegate,
                     task_id=task_id,
+                    task_path=task_path,
                 )
                 discord_post_fn(webhook, thread_id=thread_id, embed=embed)
     return 0
