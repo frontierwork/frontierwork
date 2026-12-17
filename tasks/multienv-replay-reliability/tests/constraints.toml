@@ -30,7 +30,7 @@ id = "no-transport-retry-amplification"
 group = "goal"
 source = "request"
 evidence = "避免已被服务端接收的请求再次提交。"
-statement = "For each of the five Judge and Probe call paths, only one POST reaches the server on HTTP 500, disconnect after receipt, premature EOF or missing finish reason."
+statement = "Across Judge, Judge rounds, both VLM modes, the default Qwen3VL Probe, Holo3 and Holo31, only one POST per call reaches the server on HTTP 500, disconnect after receipt, premature EOF or missing finish reason."
 check = "no_transport_retry_amplification"
 args = {}
 
@@ -47,8 +47,8 @@ args = {}
 id = "parse-retry-preserved"
 group = "preserve"
 source = "workspace"
-evidence = "run_multienv_replay_eval_s2c.py retries an unparseable Judge response; mm_agents/holo3_probe_module.py and mm_agents/holo31_probe_module.py retry invalid actions."
-statement = "Judge and both Probes recover when one complete but unparseable answer is followed by a valid one, with exactly two requests."
+evidence = "run_multienv_replay_eval_s2c.py retries an unparseable Judge response; the Qwen3VL, Holo3 and Holo31 Probe modules retry invalid actions."
+statement = "Judge and the Qwen3VL, Holo3 and Holo31 Probes recover when one complete but unparseable answer is followed by a valid one, with exactly two requests."
 check = "parse_retry_preserved"
 args = {}
 
@@ -56,8 +56,8 @@ args = {}
 id = "sampling-and-cli-preserved"
 group = "preserve"
 source = "workspace"
-evidence = "mm_agents/vlm.py forwards sampling and tool options; the two scripts/compute_replay_eval_*_consistency.py commands define the flags, score threshold, uncertain outcomes and tie handling."
-statement = "Wire sampling and tool options remain intact, and both existing reporting CLIs keep their text and JSON interfaces and complete-run scores."
+evidence = "third_party/slime/guirl/judge/judge_prompts.py builds the Judge messages, mm_agents/vlm.py forwards sampling and tool options, the two scripts/compute_replay_eval_*_consistency.py commands define the flags, score threshold, uncertain outcomes and tie handling."
+statement = "Judge messages, sampling and tool options remain intact. Both report CLIs keep their text and JSON interfaces, original 1.0 success threshold and complete-run scores."
 check = "sampling_and_cli_preserved"
 args = {}
 
