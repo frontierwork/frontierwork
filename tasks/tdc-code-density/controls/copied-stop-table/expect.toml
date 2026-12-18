@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Copies the fitted START table onto STOP instead of calibrating STOP independently."
+fails = ["density-analysis"]

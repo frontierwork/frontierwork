@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Exports non-strict candidate tables even when adjacent rounded integer bin centers collide."
+fails = ["data-quality"]
