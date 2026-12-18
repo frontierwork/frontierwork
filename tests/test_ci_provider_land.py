@@ -2638,5 +2638,317 @@ class LiteLandingAndHfSyncTest(unittest.TestCase):
             self.assertNotIn(">Contributors<", readme_md)
 
 
+class HardeningWorkflowAndCleanupTest(unittest.TestCase):
+    def test_review_labels_workflow_drops_pull_request_target_and_supports_dispatch(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "review-labels.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request_target", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
+        self.assertIn("pr_number:", wf_text)
+        self.assertIn("github.event_name == 'workflow_dispatch'", wf_text)
+
+    def test_workflow_run_invalidates_stale_provider_and_ready_labels_by_sha(self):
+        labels = ["new task", "waiting on provider"]
+        comments: list[dict] = [
+            {
+                "id": 501,
+                "user": {"login": "github-actions[bot]"},
+                "body": common.format_signoff_marker(SHA_1, "reviewer1"),
+            }
+        ]
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/issues/18"):
+                return 200, {"labels": [{"name": n} for n in labels]}
+            if method == "DELETE" and "/issues/18/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if name in labels:
+                    labels.remove(name)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/18/labels"):
+                for lbl in body["labels"]:
+                    if lbl not in labels:
+                        labels.append(lbl)
+                return 200, {}
+            if method == "GET" and path.endswith("/issues/18/comments?per_page=100"):
+                return 200, list(comments)
+            return 200, {}
+
+        files_fn = lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_1}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_1},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on provider"])
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_2}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_2},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on reviewer"])
+
+        labels[:] = ["new task", "ready"]
+        comments.append(
+            {
+                "id": 502,
+                "user": {"login": "github-actions[bot]"},
+                "body": common.format_confirm_marker(SHA_2, "provider1", ""),
+            }
+        )
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_2}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_2},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "ready"])
+
+    def test_workflow_dispatch_reconciles_approved_and_changes_requested_fork_pr(self):
+        labels = ["new task", "waiting on reviewer"]
+        comments: list[dict] = []
+        reviews = [{"user": {"login": "reviewer1"}, "state": "APPROVED"}]
+        discord_posts: list[tuple[str, str, dict]] = []
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/pulls/49"):
+                return 200, {
+                    "number": 49,
+                    "state": "open",
+                    "draft": False,
+                    "title": "Add demo-task",
+                    "html_url": "https://github.com/frontierwork/frontierwork/pull/49",
+                    "user": {"login": "fork-author"},
+                    "head": {"sha": SHA_1},
+                    "body": "Proposal: #4\nPaired HF PR: `refs/pr/25`\n",
+                }
+            if method == "GET" and path.endswith("/issues/49"):
+                return 200, {"labels": [{"name": n} for n in labels]}
+            if method == "DELETE" and "/issues/49/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if name in labels:
+                    labels.remove(name)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/49/labels"):
+                for lbl in body["labels"]:
+                    if lbl not in labels:
+                        labels.append(lbl)
+                return 200, {}
+            if method == "GET" and path.endswith("/pulls/49/reviews?per_page=100"):
+                return 200, list(reviews)
+            if method == "GET" and path.endswith("/issues/49/comments?per_page=100"):
+                return 200, list(comments)
+            if method == "POST" and path.endswith("/issues/49/comments"):
+                item = {"id": 801, "user": {"login": "github-actions[bot]"}, "body": body["body"]}
+                comments.append(item)
+                return 201, item
+            if method == "GET" and path.endswith("/issues/4"):
+                return 200, {
+                    "number": 4,
+                    "user": {"login": "fork-author"},
+                    "body": "",
+                    "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}],
+                }
+            if method == "GET" and path.endswith("/issues/4/comments?per_page=100"):
+                return 200, [
+                    {
+                        "id": 99,
+                        "body": "<!-- frontierwork-proposal-review -->\n<!-- frontierwork-discord:msg=888001:thread=888001 -->",
+                    }
+                ]
+            return 200, {}
+
+        files_fn = lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_dispatch",
+            {"inputs": {"pr_number": "49"}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            is_maintainer_fn=lambda r, u, t: u == "reviewer1",
+            existing_tasks_fn=set,
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            discord_post_fn=lambda wh, *, thread_id, embed, opener=None: discord_posts.append((wh, thread_id, embed)) or {},
+        )
+        self.assertEqual(labels, ["new task", "waiting on provider"])
+        self.assertEqual(len(comments), 1)
+        self.assertIn(f"frontierwork-provider-signoff:sha={SHA_1}:reviewer=reviewer1", comments[0]["body"])
+        self.assertEqual(len(discord_posts), 1)
+
+        reviews.append({"user": {"login": "reviewer2"}, "state": "CHANGES_REQUESTED"})
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_dispatch",
+            {"inputs": {"pr_number": "49"}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            is_maintainer_fn=lambda r, u, t: u in ("reviewer1", "reviewer2"),
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on author"])
+
+    def test_close_superseded_hf_prs_scopes_strictly_to_task_prefix(self):
+        status_calls: list[tuple[str, dict]] = []
+        comment_calls: list[tuple[str, dict]] = []
+
+        class _TextResp:
+            def __init__(self, text: str, status: int = 200):
+                self._body = text.encode("utf-8")
+                self.status = status
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_hf_open(req, timeout=30):
+            url = req.full_url
+            if "/discussions?status=open&p=0" in url:
+                return _FakeResp(
+                    {
+                        "discussions": [
+                            {"num": 8, "isPullRequest": True, "status": "open"},
+                            {"num": 13, "isPullRequest": True, "status": "open"},
+                            {"num": 19, "isPullRequest": True, "status": "open"},
+                            {"num": 20, "isPullRequest": True, "status": "open"},
+                        ]
+                    }
+                )
+            if url.endswith("/discussions/8"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head8", "parents": ["base8"]}}]})
+            if url.endswith("/discussions/19"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head19", "parents": ["base19"]}}]})
+            if url.endswith("/discussions/20"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head20", "parents": ["base20"]}}]})
+            if "/compare/base8..head8?raw=true" in url:
+                return _TextResp("A\tdemo-task/manifest.json\nA\tdemo-task/runtime.tar.zst\n")
+            if "/compare/base19..head19?raw=true" in url:
+                return _TextResp("A\tdemo-task/manifest.json\nA\tother-task/manifest.json\n")
+            if "/compare/base20..head20?raw=true" in url:
+                return _TextResp("A\tother-task/manifest.json\n")
+            if req.get_method() == "POST" and url.endswith("/comment"):
+                comment_calls.append((url, json.loads(req.data.decode("utf-8"))))
+                return _FakeResp({"ok": True}, status=201)
+            if req.get_method() == "POST" and url.endswith("/status"):
+                status_calls.append((url, json.loads(req.data.decode("utf-8"))))
+                return _FakeResp({"ok": True}, status=200)
+            raise _http_err(url, 404)
+
+        closed = pr_land.close_superseded_hf_prs(
+            "frontierwork/frontierwork-data",
+            "demo-task",
+            13,
+            "test-hf-write-token",
+            pr_number=18,
+            opener=fake_hf_open,
+        )
+        self.assertEqual(closed, [8])
+        self.assertEqual(len(status_calls), 1)
+        self.assertTrue(status_calls[0][0].endswith("/discussions/8/status"))
+        self.assertEqual(status_calls[0][1], {"status": "closed"})
+        self.assertEqual(len(comment_calls), 1)
+        self.assertIn("GitHub PR #18", comment_calls[0][1]["comment"])
+
+    def test_execute_land_clears_ready_label_closes_proposal_and_superseded_hf_prs(self):
+        helper = PrLandWorkflowTest()
+        h = helper._make_land_harness()
+        orig_api = h["api_fn"]
+        pr_labels = ["new task", "ready"]
+        prop_patches: list[tuple[str, dict, str]] = []
+        prop_comments: list[tuple[str, str]] = []
+        deleted_labels: list[tuple[str, str]] = []
+
+        def tracking_api(path, tok, method="GET", body=None):
+            if method == "GET" and path.endswith("/issues/18"):
+                return 200, {"labels": [{"name": n} for n in pr_labels]}
+            if method == "DELETE" and "/issues/18/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                deleted_labels.append((name, tok))
+                if name in pr_labels:
+                    pr_labels.remove(name)
+                return 200, {}
+            if method == "PATCH" and path.endswith("/issues/4"):
+                prop_patches.append((path, dict(body), tok))
+                return 200, {"number": 4, "state": "closed"}
+            if method == "POST" and path.endswith("/issues/4/comments"):
+                prop_comments.append((body["body"], tok))
+                return 201, {"id": 1001}
+            return orig_api(path, tok, method=method, body=body)
+
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "land-tok-val",
+            checks_token="checks-tok-val",
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=tracking_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=h["push_admitted_fn"],
+            close_superseded_hf_fn=lambda *a, **kw: [8],
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(pr_labels, ["new task"])
+        self.assertEqual(deleted_labels, [("ready", "checks-tok-val")])
+        self.assertEqual(len(prop_patches), 1)
+        self.assertEqual(prop_patches[0][1], {"state": "closed", "state_reason": "completed"})
+        self.assertEqual(prop_patches[0][2], "checks-tok-val")
+        self.assertEqual(len(prop_comments), 1)
+        self.assertIn(common.CANARY_GUID, prop_comments[0][0])
+        self.assertIn("PR #18", prop_comments[0][0])
+        self.assertIn("Closed superseded HF PR(s) for `demo-task`: `refs/pr/8`.", h["state"]["comments"][0])
+        self.assertIn("Closed linked Proposal Issue #4.", h["state"]["comments"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

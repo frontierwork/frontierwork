@@ -6,7 +6,9 @@ import base64
 import json
 import os
 import re
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +23,8 @@ from common import USER_AGENT, normalize_base_url, read_llm_config
 
 DEFAULT_RUBRIC = REPO_ROOT / "rubrics" / "task-proposal.md"
 DEFAULT_LLM_CONFIG = REPO_ROOT / ".github" / "llm-config.yml"
+DEFAULT_TIMEOUT_SEC = 240
+RETRYABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
 MAX_PROPOSAL_BYTES = 24000
 VALID_DECISIONS = ("Accept", "Lean Accept", "Needs Clarification", "Lean Reject", "Reject")
 CRITERIA_ORDER = (
@@ -124,7 +128,44 @@ def _resolve_credentials(provider: str) -> tuple[str, str]:
     return api_key, base_url
 
 
-def _post_json(url: str, headers: dict[str, str], body: dict, opener=None, timeout: int = 120) -> dict:
+def _resolve_timeout(timeout: int | None = None) -> int:
+    if timeout is not None and timeout > 0:
+        return int(timeout)
+    raw = os.environ.get("FW_PROPOSAL_TIMEOUT_SEC", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_TIMEOUT_SEC
+
+
+def _read_http_error_detail(exc: urllib.error.HTTPError, limit: int = 300) -> str:
+    try:
+        raw = exc.read()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def _post_json(
+    url: str,
+    headers: dict[str, str],
+    body: dict,
+    opener=None,
+    timeout: int | None = None,
+    *,
+    max_attempts: int = 2,
+    sleep_fn=time.sleep,
+) -> dict:
+    eff_timeout = _resolve_timeout(timeout)
+    attempts = max(1, int(max_attempts))
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -132,8 +173,23 @@ def _post_json(url: str, headers: dict[str, str], body: dict, opener=None, timeo
         method="POST",
     )
     open_fn = opener if opener is not None else urllib.request.urlopen
-    with open_fn(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    for attempt in range(1, attempts + 1):
+        try:
+            with open_fn(req, timeout=eff_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            detail = _read_http_error_detail(exc)
+            if exc.code in RETRYABLE_HTTP_CODES and attempt < attempts:
+                sleep_fn(2)
+                continue
+            reason = f"{exc.reason} — {detail}" if detail else str(exc.reason)
+            raise urllib.error.HTTPError(exc.url, exc.code, reason, exc.hdrs, None) from None
+        except (TimeoutError, socket.timeout):
+            if attempt < attempts:
+                sleep_fn(2)
+                continue
+            raise
+    raise RuntimeError("Unreachable retry loop termination")
 
 
 def _call_openai(messages: list[dict], model: str, api_key: str, base_url: str, effort: str, opener=None) -> str:

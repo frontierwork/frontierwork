@@ -37,6 +37,7 @@ from common import (
     post_canary_comment,
     sanitize_marker_value,
     scrub_secrets,
+    set_pr_state_label,
     strip_markdown_quotes,
 )
 import discord_notify
@@ -183,6 +184,119 @@ def merge_hf_pr(
     url = f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{pr_num}/merge"
     payload = {"comment": comment.strip()} if comment and comment.strip() else {}
     return hf_api_request(url, method="POST", token=hf_token, body=payload, opener=opener)
+
+
+def _hf_get_text(url: str, *, token: str = "", opener=None, timeout: int = 30) -> tuple[int, str]:
+    headers = {"User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    open_fn = opener if opener is not None else urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def _parse_hf_compare_paths(raw_diff: str) -> list[str]:
+    paths: list[str] = []
+    for line in (raw_diff or "").splitlines():
+        if "\t" not in line:
+            continue
+        candidate = line.rsplit("\t", 1)[-1].strip()
+        if candidate:
+            paths.append(candidate)
+    return paths
+
+
+def close_superseded_hf_prs(
+    hf_repo: str,
+    task_id: str,
+    merged_pr_num: int | None,
+    hf_token: str,
+    *,
+    pr_number: int = 0,
+    opener=None,
+) -> list[int]:
+    if not task_id or not hf_token:
+        return []
+    closed: list[int] = []
+    prefix = f"{task_id}/"
+    try:
+        code, payload = hf_api_request(
+            f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions?status=open&p=0",
+            method="GET",
+            token=hf_token,
+            opener=opener,
+        )
+    except Exception:
+        return []
+    if code != 200 or not isinstance(payload, dict):
+        return []
+
+    for item in payload.get("discussions") or []:
+        if not isinstance(item, dict) or not item.get("isPullRequest"):
+            continue
+        if str(item.get("status") or "").lower() != "open":
+            continue
+        try:
+            cand_num = int(item.get("num") or 0)
+        except (TypeError, ValueError):
+            continue
+        if cand_num <= 0 or (merged_pr_num is not None and cand_num == int(merged_pr_num)):
+            continue
+        try:
+            dcode, detail = get_hf_pr_status(hf_repo, cand_num, hf_token, opener=opener)
+            if dcode != 200 or not isinstance(detail, dict):
+                continue
+            commits = [
+                ev.get("data")
+                for ev in (detail.get("events") or [])
+                if isinstance(ev, dict) and ev.get("type") == "commit" and isinstance(ev.get("data"), dict)
+            ]
+            if not commits:
+                continue
+            parents = commits[0].get("parents") or []
+            head_oid = str(commits[-1].get("oid") or "").strip()
+            base_oid = str(parents[0] if parents else "").strip()
+            if not base_oid or not head_oid:
+                continue
+            ccode, raw_cmp = _hf_get_text(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/compare/{urllib.parse.quote(base_oid, safe='')}..{urllib.parse.quote(head_oid, safe='')}?raw=true",
+                token=hf_token,
+                opener=opener,
+            )
+            if ccode != 200:
+                continue
+            paths = _parse_hf_compare_paths(raw_cmp)
+            if not paths or not all(p.startswith(prefix) for p in paths):
+                continue
+            note = f"Closing superseded HF PR #{cand_num}: `{task_id}` was landed into `main`"
+            if merged_pr_num is not None:
+                note += f" via HF PR #{merged_pr_num}"
+            if pr_number:
+                note += f" (GitHub PR #{pr_number})"
+            note += "."
+            hf_api_request(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{cand_num}/comment",
+                method="POST",
+                token=hf_token,
+                body={"comment": note},
+                opener=opener,
+            )
+            scode, _ = hf_api_request(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{cand_num}/status",
+                method="POST",
+                token=hf_token,
+                body={"status": "closed"},
+                opener=opener,
+            )
+            if 200 <= scode < 300:
+                closed.append(cand_num)
+        except Exception:
+            continue
+    return closed
 
 
 def inspect_hf_data_state(
@@ -1247,6 +1361,7 @@ def execute_land(
     fetch_file_fn=None,
     publish_meta_fn=run_publish_meta,
     push_admitted_fn=push_admitted_release_commit,
+    close_superseded_hf_fn=close_superseded_hf_prs,
     discord_post_fn=discord_notify.post_thread_embed,
     sleep_fn=time.sleep,
     time_fn=time.monotonic,
@@ -1381,6 +1496,18 @@ def execute_land(
         hf_completed = True
         hf_summary = f"Verified on `{DEFAULT_HF_REPO}` `main` ({main_msg})"
         completed_steps.append(f"Verified `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+        if task_id and hf_write_token and close_superseded_hf_fn is not None:
+            closed_hf = close_superseded_hf_fn(
+                DEFAULT_HF_REPO,
+                task_id,
+                hf_info.get("hf_pr_num"),
+                hf_write_token,
+                pr_number=pr_number,
+                opener=hf_opener,
+            )
+            if closed_hf:
+                refs = ", ".join(f"`refs/pr/{n}`" for n in closed_hf)
+                completed_steps.append(f"Closed superseded HF PR(s) for `{task_id}`: {refs}.")
 
     merge_sha = head_sha
     if pr_kind == "new task":
@@ -1502,6 +1629,39 @@ def execute_land(
     merged_sha = str(merge_resp.get("sha") or merge_sha)
     completed_steps.append(f"Squash-merged PR #{pr_number} into `{plan['base_ref']}` (merge commit `{merged_sha[:12]}`).")
 
+    try:
+        set_pr_state_label(repo, pr_number, None, eff_checks_token, api_fn=api_fn)
+    except Exception:
+        pass
+
+    proposal = plan.get("proposal")
+    if (
+        pr_kind == "new task"
+        and isinstance(proposal, dict)
+        and proposal.get("number")
+        and str(proposal.get("state") or "open").lower() != "closed"
+    ):
+        prop_num = int(proposal["number"])
+        try:
+            close_code, _ = api_fn(
+                f"repos/{repo}/issues/{prop_num}",
+                eff_checks_token,
+                method="PATCH",
+                body={"state": "closed", "state_reason": "completed"},
+            )
+            if 200 <= close_code < 300:
+                task_ref = f"`{target_root}/{task_id}/`" if task_id else f"PR #{pr_number}"
+                post_canary_comment(
+                    repo,
+                    prop_num,
+                    f"Landed into {task_ref} (`release = \"{target_release}\"`) via PR #{pr_number} (`{merged_sha[:12]}`). Closing this proposal issue.\n",
+                    eff_checks_token,
+                    api_fn=api_fn,
+                )
+                completed_steps.append(f"Closed linked Proposal Issue #{prop_num}.")
+        except Exception:
+            pass
+
     land_marker = f"<!-- frontierwork-pr-landed:sha={merged_sha}:by={sanitize_marker_value(actor, 64)} -->"
     title_suffix = (
         (" to Lite (0 pts)" if is_lite else " & Admitted")
@@ -1526,7 +1686,6 @@ def execute_land(
         api_fn=api_fn,
     )
 
-    proposal = plan.get("proposal")
     if isinstance(proposal, dict) and proposal.get("number"):
         webhook = os.environ.get("DISCORD_WEBHOOK_URL", "") if discord_webhook is None else discord_webhook
         if webhook.strip():
