@@ -1,8 +1,6 @@
 name: Review Labels
 
 on:
-  pull_request_target:
-    types: [opened, ready_for_review, reopened, synchronize, converted_to_draft, closed]
   pull_request_review:
     types: [submitted]
   workflow_run:
@@ -10,6 +8,12 @@ on:
       - check
       - Proposal Gate
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to reconcile review labels and sign-off state
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: review-labels-${{ github.event.pull_request.number || github.event.workflow_run.id || github.run_id }}
+  group: review-labels-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.event.workflow_run.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -34,5 +38,5 @@ jobs:
       - name: Update review status label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DISCORD_WEBHOOK_URL: ${{ github.event_name == 'pull_request_review' && secrets.DISCORD_WEBHOOK_URL || '' }}
+          DISCORD_WEBHOOK_URL: ${{ (github.event_name == 'pull_request_review' || github.event_name == 'workflow_dispatch') && secrets.DISCORD_WEBHOOK_URL || '' }}
         run: python3 -B scripts/ci/review_labels.py
