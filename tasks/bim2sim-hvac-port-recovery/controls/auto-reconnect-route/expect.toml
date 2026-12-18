@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Uses IfcOpenShell triangulated mesh vertex-cloud distance (no OCC Bnd_Box) and automatic mutual-nearest-pair proximity reconnection with GuidDecision fallback (no ListDecision)."
+fails = []
