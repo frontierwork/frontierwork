@@ -310,6 +310,62 @@ def process_event(
                 _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
         return
 
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs") or {}
+        try:
+            pr_number = int(str(inputs.get("pr_number") or "0").strip())
+        except ValueError:
+            return
+        if pr_number <= 0:
+            return
+        code, pr = api_fn(f"repos/{repo}/pulls/{pr_number}", token)
+        if code != 200 or not isinstance(pr, dict):
+            return
+        pr_state = str(pr.get("state") or "open").lower()
+        if pr_state != "open" or pr.get("draft"):
+            _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
+            return
+        task_ids, pr_kind, roots, _ = _classify_pr(
+            repo,
+            pr_number,
+            token,
+            api_fn=api_fn,
+            list_files_fn=list_files_fn,
+            existing_tasks_fn=existing_tasks_fn,
+        )
+        rev_summary = evaluate_pr_reviews(
+            repo,
+            pr_number,
+            token,
+            api_fn=api_fn,
+            is_maintainer_fn=is_maintainer_fn,
+        )
+        if rev_summary["available"] and rev_summary["changes_requested_by"]:
+            _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
+            return
+        if rev_summary["available"] and rev_summary["approvers"]:
+            if pr_kind == "new task" and task_ids:
+                primary_id = task_ids[0]
+                primary_path = f"{roots.get(primary_id, 'tasks')}/{primary_id}"
+                _notify_provider_signoff(
+                    repo,
+                    pr,
+                    primary_id,
+                    rev_summary["approvers"][-1],
+                    token,
+                    task_path=primary_path,
+                    api_fn=api_fn,
+                    is_land_maintainer_fn=is_land_maintainer_fn,
+                    discord_webhook=discord_webhook,
+                    discord_post_fn=discord_post_fn,
+                )
+            else:
+                _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
+            return
+        if task_ids:
+            _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
+        return
+
     if event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
         conclusion = str(wf.get("conclusion") or "").lower()
@@ -325,7 +381,7 @@ def process_event(
             if pr_state != "open":
                 _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
                 continue
-            task_ids, _, _, _ = _classify_pr(
+            task_ids, pr_kind, _, _ = _classify_pr(
                 repo,
                 pr_number,
                 token,
@@ -350,7 +406,31 @@ def process_event(
             if conclusion in ("failure", "timed_out"):
                 _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
             elif conclusion == "success":
-                if not (current & set(STATE_LABELS)):
+                if pr_kind == "new task" and pr_head_sha and (current & {"waiting on provider", "ready"}):
+                    confirmed = find_provider_confirmation(
+                        repo,
+                        pr_number,
+                        pr_head_sha,
+                        token,
+                        api_fn=api_fn,
+                        is_land_maintainer_fn=is_land_maintainer_fn,
+                    )
+                    if confirmed:
+                        if "ready" not in current:
+                            _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
+                    elif has_signoff_marker_for_sha(
+                        repo,
+                        pr_number,
+                        pr_head_sha,
+                        token,
+                        api_fn=api_fn,
+                        is_land_maintainer_fn=is_land_maintainer_fn,
+                    ):
+                        if "waiting on provider" not in current:
+                            _set_state_label(repo, pr_number, "waiting on provider", token, api_fn=api_fn)
+                    else:
+                        _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
+                elif not (current & set(STATE_LABELS)):
                     _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
         return
 

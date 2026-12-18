@@ -199,6 +199,78 @@ class RubricReviewTest(unittest.TestCase):
         self.assertIn("No GitHub, Hugging Face, or Docker setup is needed", b)
         self.assertIn("@alice", b)
 
+    def test_post_json_timeout_retry_and_http_error_detail(self):
+        seen_timeouts: list[int] = []
+        sleeps: list[float] = []
+        attempts = [0]
+
+        def opener_timeout_then_ok(req, timeout=0):
+            seen_timeouts.append(timeout)
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise TimeoutError("The read operation timed out")
+            return _FakeResp({"ok": True})
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FW_PROPOSAL_TIMEOUT_SEC", None)
+            res = rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_timeout_then_ok,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(seen_timeouts, [240, 240])
+        self.assertEqual(sleeps, [2])
+
+        seen_timeouts.clear()
+        sleeps.clear()
+        attempts[0] = 0
+
+        def opener_503_then_ok(req, timeout=0):
+            seen_timeouts.append(timeout)
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 503, "Service Unavailable", {}, io.BytesIO(b'{"error":"overloaded"}')
+                )
+            return _FakeResp({"ok": 2})
+
+        with mock.patch.dict(os.environ, {"FW_PROPOSAL_TIMEOUT_SEC": "300"}, clear=False):
+            res2 = rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_503_then_ok,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(res2, {"ok": 2})
+        self.assertEqual(seen_timeouts, [300, 300])
+        self.assertEqual(sleeps, [2])
+
+        sleeps.clear()
+        attempts[0] = 0
+
+        def opener_400(req, timeout=0):
+            attempts[0] += 1
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(b'{"error":{"message":"invalid model channel"}}')
+            )
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_400,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertEqual(attempts[0], 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("invalid model channel", str(ctx.exception))
+
 
 class DiscordNotifyTest(unittest.TestCase):
     def test_forum_post_and_patch_with_thread_id(self):
