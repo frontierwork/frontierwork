@@ -2949,6 +2949,86 @@ class HardeningWorkflowAndCleanupTest(unittest.TestCase):
         self.assertIn("Closed superseded HF PR(s) for `demo-task`: `refs/pr/8`.", h["state"]["comments"][0])
         self.assertIn("Closed linked Proposal Issue #4.", h["state"]["comments"][0])
 
+    def test_wait_for_required_checks_retries_fork_422_and_auto_approves_action_required(self):
+        clock = [0.0]
+        check_calls = [0]
+        approve_calls: list[tuple[str, str]] = []
+
+        def fake_time():
+            return clock[0]
+
+        def fake_sleep(dt):
+            clock[0] += dt
+
+        def fake_api(path, tok, method="GET", body=None):
+            if "/check-runs" in path:
+                check_calls[0] += 1
+                if check_calls[0] == 1:
+                    return 422, {"message": f"No commit found for SHA: {SHA_2}"}
+                if check_calls[0] == 2:
+                    return 200, {
+                        "check_runs": [
+                            {"id": 10, "name": "check", "status": "completed", "conclusion": "action_required"},
+                            {"id": 11, "name": "proposal-gate", "status": "completed", "conclusion": "action_required"},
+                            {"id": 12, "name": "land-gate", "status": "completed", "conclusion": "action_required"},
+                        ]
+                    }
+                return 200, {
+                    "check_runs": [
+                        {"id": 10, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 11, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                        {"id": 12, "name": "land-gate", "status": "completed", "conclusion": "success"},
+                    ]
+                }
+            if "/actions/runs?head_sha=" in path:
+                return 200, {
+                    "workflow_runs": [
+                        {"id": 901, "event": "pull_request", "status": "completed", "conclusion": "action_required"},
+                        {"id": 902, "event": "pull_request", "status": "completed", "conclusion": "action_required"},
+                        {"id": 903, "event": "pull_request_review", "status": "completed", "conclusion": "action_required"},
+                    ]
+                }
+            if method == "POST" and "/actions/runs/" in path and path.endswith("/approve"):
+                approve_calls.append((path, tok))
+                return 201, {}
+            return 200, {}
+
+        ok, msg = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_2,
+            "checks-tok",
+            approve_token="land-tok",
+            api_fn=fake_api,
+            sleep_fn=fake_sleep,
+            time_fn=fake_time,
+            timeout_s=300.0,
+            poll_interval_s=10.0,
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(check_calls[0], 3)
+        self.assertEqual(
+            approve_calls,
+            [
+                ("repos/frontierwork/frontierwork/actions/runs/901/approve", "land-tok"),
+                ("repos/frontierwork/frontierwork/actions/runs/902/approve", "land-tok"),
+            ],
+        )
+
+        clock[0] = 0.0
+        ok_bad, msg_bad = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_2,
+            "checks-tok",
+            api_fn=lambda p, t, **kw: (422, {"message": "No commit found"}),
+            sleep_fn=fake_sleep,
+            time_fn=fake_time,
+            timeout_s=300.0,
+            poll_interval_s=20.0,
+            fork_sync_grace_s=40.0,
+        )
+        self.assertFalse(ok_bad)
+        self.assertIn("api_error_422", msg_bad)
+
 
 if __name__ == "__main__":
     unittest.main()
