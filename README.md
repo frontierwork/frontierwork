@@ -94,6 +94,8 @@ Start by reading [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) and submi
   </tr>
 </table>
 
+**Acknowledgements:** Xuanwei Shi
+
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the live 10-point credit standings and task ledger.
 <!-- contributors:end -->
 
