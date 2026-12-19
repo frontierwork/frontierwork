@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import inspect
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from common import (
     post_canary_comment,
     sanitize_marker_value,
     scrub_secrets,
+    set_pr_state_label,
     strip_markdown_quotes,
 )
 import discord_notify
@@ -44,8 +46,8 @@ import pr_overview
 HF_API_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = pr_overview.DEFAULT_HF_REPO
 TOML_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
-RELEASE_ASSIGN_RE = re.compile(r'^(\s*release\s*=\s*)(["\'])candidate\2(\s*)$')
-DATA_JSON_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/data\.json$")
+RELEASE_ASSIGN_RE = re.compile(r'^(\s*release\s*=\s*)(["\'])(candidate|admitted|lite)\2(\s*)$')
+DATA_JSON_PATH_RE = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$")
 
 
 class LandStepError(Exception):
@@ -56,7 +58,7 @@ class ForkPushBlockedError(LandStepError):
     pass
 
 
-def parse_land_command(body: str) -> tuple[bool, bool, str]:
+def parse_land_command(body: str) -> tuple[bool, bool, bool, str]:
     cleaned = strip_markdown_quotes(body or "")
     for raw_line in cleaned.splitlines():
         line = raw_line.strip()
@@ -65,25 +67,36 @@ def parse_land_command(body: str) -> tuple[bool, bool, str]:
         tokens = line.split()
         if not tokens or tokens[0].lower() != "/land":
             continue
-        rest = tokens[1:]
-        if not rest:
-            return True, False, ""
-        if [tok.lower() for tok in rest] == ["--dry-run"]:
-            return True, True, ""
-        return True, False, "Unsupported arguments. Usage: `/land` or `/land --dry-run`."
-    return False, False, ""
+        rest = [tok.lower() for tok in tokens[1:]]
+        dry_run = False
+        lite = False
+        seen: set[str] = set()
+        for tok in rest:
+            if tok in seen or tok not in ("--dry-run", "--lite"):
+                return True, False, False, "Unsupported arguments. Usage: `/land [--lite] [--dry-run]`."
+            seen.add(tok)
+            if tok == "--dry-run":
+                dry_run = True
+            elif tok == "--lite":
+                lite = True
+        return True, dry_run, lite, ""
+    return False, False, False, ""
 
 
-def flip_release_to_admitted(toml_text: str) -> tuple[str, bool]:
+def flip_release(toml_text: str, *, target_release: str = "admitted") -> tuple[str, bool]:
+    if target_release not in ("admitted", "lite"):
+        raise ValueError(f"unsupported target_release {target_release!r}")
     parsed = tomllib.loads(toml_text)
     meta = parsed.get("metadata")
     if not isinstance(meta, dict):
         raise ValueError("task.toml is missing [metadata] table")
     release = str(meta.get("release") or "")
-    if release == "admitted":
+    if release == target_release:
         return toml_text, False
-    if release != "candidate":
-        raise ValueError(f"unexpected [metadata].release = {release!r} (expected 'candidate' or 'admitted')")
+    allowed_sources = ("candidate", "admitted") if target_release == "lite" else ("candidate",)
+    if release not in allowed_sources:
+        expected = " or ".join(f"{r!r}" for r in (*allowed_sources, target_release))
+        raise ValueError(f"unexpected [metadata].release = {release!r} (expected {expected})")
 
     lines = toml_text.splitlines(keepends=True)
     in_metadata = False
@@ -99,18 +112,18 @@ def flip_release_to_admitted(toml_text: str) -> tuple[str, bool]:
             continue
         if in_metadata and not replaced:
             m = RELEASE_ASSIGN_RE.match(content)
-            if m:
-                out.append(f'{m.group(1)}"admitted"{m.group(3)}{ending}')
+            if m and m.group(3) == release:
+                out.append(f'{m.group(1)}"{target_release}"{m.group(4)}{ending}')
                 replaced = True
                 continue
         out.append(raw)
 
     if not replaced:
-        raise ValueError("could not locate release = \"candidate\" under [metadata] in task.toml")
+        raise ValueError(f'could not locate release = "{release}" under [metadata] in task.toml')
     updated = "".join(out)
     reparsed = tomllib.loads(updated)
-    if (reparsed.get("metadata") or {}).get("release") != "admitted":
-        raise ValueError("failed to verify [metadata].release = 'admitted' after edit")
+    if (reparsed.get("metadata") or {}).get("release") != target_release:
+        raise ValueError(f"failed to verify [metadata].release = {target_release!r} after edit")
     before_copy = json.loads(json.dumps(parsed, default=str))
     after_copy = json.loads(json.dumps(reparsed, default=str))
     before_copy["metadata"].pop("release", None)
@@ -118,6 +131,10 @@ def flip_release_to_admitted(toml_text: str) -> tuple[str, bool]:
     if before_copy != after_copy:
         raise ValueError("unexpected diff in task.toml outside [metadata].release")
     return updated, True
+
+
+def flip_release_to_admitted(toml_text: str) -> tuple[str, bool]:
+    return flip_release(toml_text, target_release="admitted")
 
 
 def hf_api_request(
@@ -169,12 +186,126 @@ def merge_hf_pr(
     return hf_api_request(url, method="POST", token=hf_token, body=payload, opener=opener)
 
 
+def _hf_get_text(url: str, *, token: str = "", opener=None, timeout: int = 30) -> tuple[int, str]:
+    headers = {"User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    open_fn = opener if opener is not None else urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def _parse_hf_compare_paths(raw_diff: str) -> list[str]:
+    paths: list[str] = []
+    for line in (raw_diff or "").splitlines():
+        if "\t" not in line:
+            continue
+        candidate = line.rsplit("\t", 1)[-1].strip()
+        if candidate:
+            paths.append(candidate)
+    return paths
+
+
+def close_superseded_hf_prs(
+    hf_repo: str,
+    task_id: str,
+    merged_pr_num: int | None,
+    hf_token: str,
+    *,
+    pr_number: int = 0,
+    opener=None,
+) -> list[int]:
+    if not task_id or not hf_token:
+        return []
+    closed: list[int] = []
+    prefix = f"{task_id}/"
+    try:
+        code, payload = hf_api_request(
+            f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions?status=open&p=0",
+            method="GET",
+            token=hf_token,
+            opener=opener,
+        )
+    except Exception:
+        return []
+    if code != 200 or not isinstance(payload, dict):
+        return []
+
+    for item in payload.get("discussions") or []:
+        if not isinstance(item, dict) or not item.get("isPullRequest"):
+            continue
+        if str(item.get("status") or "").lower() != "open":
+            continue
+        try:
+            cand_num = int(item.get("num") or 0)
+        except (TypeError, ValueError):
+            continue
+        if cand_num <= 0 or (merged_pr_num is not None and cand_num == int(merged_pr_num)):
+            continue
+        try:
+            dcode, detail = get_hf_pr_status(hf_repo, cand_num, hf_token, opener=opener)
+            if dcode != 200 or not isinstance(detail, dict):
+                continue
+            commits = [
+                ev.get("data")
+                for ev in (detail.get("events") or [])
+                if isinstance(ev, dict) and ev.get("type") == "commit" and isinstance(ev.get("data"), dict)
+            ]
+            if not commits:
+                continue
+            parents = commits[0].get("parents") or []
+            head_oid = str(commits[-1].get("oid") or "").strip()
+            base_oid = str(parents[0] if parents else "").strip()
+            if not base_oid or not head_oid:
+                continue
+            ccode, raw_cmp = _hf_get_text(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/compare/{urllib.parse.quote(base_oid, safe='')}..{urllib.parse.quote(head_oid, safe='')}?raw=true",
+                token=hf_token,
+                opener=opener,
+            )
+            if ccode != 200:
+                continue
+            paths = _parse_hf_compare_paths(raw_cmp)
+            if not paths or not all(p.startswith(prefix) for p in paths):
+                continue
+            note = f"Closing superseded HF PR #{cand_num}: `{task_id}` was landed into `main`"
+            if merged_pr_num is not None:
+                note += f" via HF PR #{merged_pr_num}"
+            if pr_number:
+                note += f" (GitHub PR #{pr_number})"
+            note += "."
+            hf_api_request(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{cand_num}/comment",
+                method="POST",
+                token=hf_token,
+                body={"comment": note},
+                opener=opener,
+            )
+            scode, _ = hf_api_request(
+                f"{HF_API_ENDPOINT}/api/datasets/{hf_repo}/discussions/{cand_num}/status",
+                method="POST",
+                token=hf_token,
+                body={"status": "closed"},
+                opener=opener,
+            )
+            if 200 <= scode < 300:
+                closed.append(cand_num)
+        except Exception:
+            continue
+    return closed
+
+
 def inspect_hf_data_state(
     task_id: str,
     data_json: dict,
     pr_body: str,
     hf_token: str,
     *,
+    task_path: str = "",
     opener=None,
 ) -> dict:
     hf_repo, hf_rev, hf_pr_num = pr_overview.parse_hf_reference(pr_body)
@@ -250,6 +381,7 @@ def inspect_hf_data_state(
         }
 
     if hf_repo != DEFAULT_HF_REPO:
+        shown_path = task_path or f"tasks/{task_id}"
         return {
             "ok": False,
             "state": "needs_mirror",
@@ -257,7 +389,7 @@ def inspect_hf_data_state(
             "hf_pr_num": None,
             "detail": (
                 f"Staging HF dataset `{hf_repo}` is not merged onto `{DEFAULT_HF_REPO}` `main`. "
-                f"Mirror it first with `HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror tasks/{task_id} --from {hf_repo} --direct`."
+                f"Mirror it first with `HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror {shown_path} --from {hf_repo} --direct`."
             ),
         }
 
@@ -310,6 +442,7 @@ def run_gate(
         except ValueError:
             pr_number = 0
         dry_run = str(inputs.get("dry_run") or "false").strip().lower() == "true"
+        lite = str(inputs.get("lite") or "false").strip().lower() == "true"
         actor = (github_actor or str((event.get("sender") or {}).get("login") or "")).strip()
         if pr_number <= 0:
             write_output_fn({"should_run": "false"})
@@ -331,6 +464,7 @@ def run_gate(
             "should_run": "true",
             "pr_number": str(pr_number),
             "dry_run": "true" if dry_run else "false",
+            "lite": "true" if lite else "false",
             "actor": actor,
         })
         return 0
@@ -341,7 +475,7 @@ def run_gate(
         if not issue.get("pull_request"):
             write_output_fn({"should_run": "false"})
             return 0
-        matched, dry_run, parse_err = parse_land_command(str(comment.get("body") or ""))
+        matched, dry_run, lite, parse_err = parse_land_command(str(comment.get("body") or ""))
         if not matched:
             write_output_fn({"should_run": "false"})
             return 0
@@ -382,6 +516,7 @@ def run_gate(
             "should_run": "true",
             "pr_number": str(pr_number),
             "dry_run": "true" if dry_run else "false",
+            "lite": "true" if lite else "false",
             "actor": actor,
         })
         return 0
@@ -493,6 +628,7 @@ def run_preflight(
     *,
     checks_token: str | None = None,
     dry_run: bool = False,
+    lite: bool = False,
     hf_read_token: str = "",
     hf_write_token: str = "",
     api_fn=gh_api,
@@ -563,6 +699,7 @@ def run_preflight(
     )
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
+    task_roots = pr_overview.task_roots_in_files(files)
     new_task_ids, sibling_task_ids, disallowed_siblings = (
         pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
         if pr_kind == "new task"
@@ -588,15 +725,19 @@ def run_preflight(
         items.append((False, "Required checks", "Missing `head_sha` on PR"))
 
     scope_ok = True
-    scope_detail = f"`{pr_kind}`" + (f" ({', '.join(f'`tasks/{t}`' for t in task_ids)})" if task_ids else "")
-    if pr_kind == "new task":
+    task_desc = ", ".join(f"`{task_roots.get(t, 'tasks')}/{t}`" for t in task_ids)
+    scope_detail = f"`{pr_kind}`" + (f" ({task_desc})" if task_desc else "")
+    if lite and pr_kind != "new task":
+        scope_ok = False
+        scope_detail = f"`/land --lite` is only valid on a `new task` PR (found `{pr_kind}`)"
+    elif pr_kind == "new task":
         if len(new_task_ids) != 1:
             scope_ok = False
             scope_detail = f"`new task` PR must add exactly 1 new task (found {len(new_task_ids)})"
         elif disallowed_siblings:
             scope_ok = False
             bad_desc = "; ".join(
-                f"`tasks/{tid}` ({', '.join(f'`{p}`' for p in paths[:4])})"
+                f"`{task_roots.get(tid, 'tasks')}/{tid}` ({', '.join(f'`{p}`' for p in paths[:4])})"
                 for tid, paths in sorted(disallowed_siblings.items())
             )
             scope_detail = (
@@ -604,10 +745,12 @@ def run_preflight(
                 f"on existing sibling tasks (disallowed: {bad_desc})"
             )
         elif sibling_task_ids:
-            sib_desc = ", ".join(f"`tasks/{t}`" for t in sibling_task_ids)
-            scope_detail = f"`new task` (`tasks/{new_task_ids[0]}`; sibling re-admissions: {sib_desc})"
+            new_path = f"{task_roots.get(new_task_ids[0], 'tasks')}/{new_task_ids[0]}"
+            sib_desc = ", ".join(f"`{task_roots.get(t, 'tasks')}/{t}`" for t in sibling_task_ids)
+            scope_detail = f"`new task` (`{new_path}`; sibling re-admissions: {sib_desc})"
         else:
-            scope_detail = f"`new task` (`tasks/{new_task_ids[0]}`)"
+            new_path = f"{task_roots.get(new_task_ids[0], 'tasks')}/{new_task_ids[0]}"
+            scope_detail = f"`new task` (`{new_path}`)"
     items.append((scope_ok, "PR classification", scope_detail))
 
     labels = {str(lbl.get("name", "")) for lbl in (pr.get("labels") or []) if isinstance(lbl, dict)}
@@ -657,36 +800,70 @@ def run_preflight(
         task_id = new_task_ids[0] if (scope_ok and len(new_task_ids) == 1) else ""
     else:
         task_id = task_ids[0] if len(task_ids) == 1 else ""
+    source_root = task_roots.get(task_id, "tasks") if task_id else "tasks"
+    effective_lite = bool(lite) or (pr_kind == "new task" and source_root == "lite")
+    target_root = "lite" if effective_lite else "tasks"
+    target_release = "lite" if effective_lite else "admitted"
+
     current_release = ""
     if pr_kind == "new task" and task_id and head_sha:
-        toml_text = read_file(repo, f"tasks/{task_id}/task.toml", head_sha, token)
+        src_toml = f"{source_root}/{task_id}/task.toml"
+        toml_text = read_file(repo, src_toml, head_sha, token)
         if not toml_text:
-            items.append((False, "`task.toml` release", f"Could not read `tasks/{task_id}/task.toml` at `{head_sha[:7]}`"))
+            items.append((False, "`task.toml` release", f"Could not read `{src_toml}` at `{head_sha[:7]}`"))
         else:
             try:
                 cfg = tomllib.loads(toml_text)
-                current_release = str((cfg.get("metadata") or {}).get("release") or "")
-                rel_ok = current_release in ("candidate", "admitted")
-                rel_detail = (
-                    "`candidate` (will flip to `admitted`)"
-                    if current_release == "candidate"
-                    else ("Already `admitted` (no commit needed)" if current_release == "admitted" else f"Unexpected release `{current_release}`")
-                )
-                items.append((rel_ok, "`task.toml` release", rel_detail))
+                meta = cfg.get("metadata") or {}
+                current_release = str(meta.get("release") or "")
+                if target_release == "lite":
+                    if source_root == "lite":
+                        rel_ok = current_release == "lite"
+                        rel_detail = (
+                            "Already `lite` under `lite/` (0 pts, Acknowledgements; no commit needed)"
+                            if rel_ok
+                            else f"Unexpected release `{current_release}` under `lite/` (expected `lite`)"
+                        )
+                    else:
+                        rel_ok = current_release in ("candidate", "admitted")
+                        rel_detail = (
+                            f"`{current_release}` under `tasks/` (will move to `lite/{task_id}` with `release = \"lite\"`, 0 pts)"
+                            if rel_ok
+                            else f"Unexpected release `{current_release}`"
+                        )
+                    items.append((rel_ok, "`task.toml` release", rel_detail))
+                    raw_credits = meta.get("credits")
+                    if isinstance(raw_credits, dict) and "bonus" in raw_credits:
+                        items.append((
+                            False,
+                            "`task.toml` credits",
+                            "Lite tasks award 0 points and cannot declare `[metadata.credits.bonus]`",
+                        ))
+                else:
+                    rel_ok = current_release in ("candidate", "admitted")
+                    rel_detail = (
+                        "`candidate` (will flip to `admitted`)"
+                        if current_release == "candidate"
+                        else ("Already `admitted` (no commit needed)" if current_release == "admitted" else f"Unexpected release `{current_release}`")
+                    )
+                    items.append((rel_ok, "`task.toml` release", rel_detail))
             except Exception as exc:
                 items.append((False, "`task.toml` release", f"Failed to parse `task.toml`: {type(exc).__name__}"))
 
     data_task_id = ""
+    data_task_root = source_root
     if pr_kind == "new task" and task_id:
         data_task_id = task_id
+        data_task_root = source_root
     elif pr_kind == "task fix":
         touched_data = [
-            m.group(1)
+            (m.group(1), m.group(2))
             for item in files
-            if (m := DATA_JSON_PATH_RE.match(str(item.get("filename") or "")))
+            if str(item.get("status") or "") != "removed"
+            and (m := DATA_JSON_PATH_RE.match(str(item.get("filename") or "")))
         ]
         if len(touched_data) == 1:
-            data_task_id = touched_data[0]
+            data_task_root, data_task_id = touched_data[0]
         elif len(touched_data) > 1:
             items.append((False, "External data (`data.json`)", "PR modifies `data.json` for multiple tasks; split into one task per PR"))
 
@@ -694,7 +871,8 @@ def run_preflight(
     data_json = None
     hf_info = None
     if data_task_id and head_sha:
-        data_text = read_file(repo, f"tasks/{data_task_id}/data.json", head_sha, token)
+        data_path = f"{data_task_root}/{data_task_id}/data.json"
+        data_text = read_file(repo, data_path, head_sha, token)
         if data_text:
             has_data_json = True
             try:
@@ -706,11 +884,12 @@ def run_preflight(
                     data_json,
                     pr_body,
                     hf_write_token or hf_read_token,
+                    task_path=f"{data_task_root}/{data_task_id}",
                     opener=hf_opener,
                 )
                 items.append((bool(hf_info["ok"]), "HF `manifest.json` parity", hf_info["detail"]))
             except Exception as exc:
-                items.append((False, "External data (`data.json`)", f"Invalid `tasks/{data_task_id}/data.json`: {exc}"))
+                items.append((False, "External data (`data.json`)", f"Invalid `{data_path}`: {exc}"))
             if not dry_run and not hf_write_token:
                 items.append((
                     False,
@@ -732,6 +911,10 @@ def run_preflight(
         "pr_kind": pr_kind,
         "task_ids": task_ids,
         "task_id": data_task_id or task_id,
+        "source_root": source_root,
+        "target_root": target_root,
+        "target_release": target_release,
+        "lite": effective_lite,
         "has_data_json": has_data_json,
         "data_json": data_json,
         "hf_info": hf_info,
@@ -748,14 +931,24 @@ def _render_check_table(items: list[tuple[bool, str, str]]) -> list[str]:
     return lines
 
 
-def render_preflight_report(plan: dict, *, pr_number: int, actor: str, dry_run: bool, run_url: str = "") -> str:
+def render_preflight_report(
+    plan: dict,
+    *,
+    pr_number: int,
+    actor: str,
+    dry_run: bool,
+    lite: bool = False,
+    run_url: str = "",
+) -> str:
     passed = bool(plan.get("ok"))
+    is_lite = bool(lite or plan.get("lite"))
+    cmd_label = "/land --lite" if is_lite else "/land"
     if dry_run and passed:
-        heading = f"### `/land --dry-run` Preflight Passed — PR #{pr_number}"
+        heading = f"### `{cmd_label} --dry-run` Preflight Passed — PR #{pr_number}"
     elif dry_run:
-        heading = f"### `/land --dry-run` Preflight Failed — PR #{pr_number}"
+        heading = f"### `{cmd_label} --dry-run` Preflight Failed — PR #{pr_number}"
     else:
-        heading = f"### `/land` Preflight Failed — PR #{pr_number}"
+        heading = f"### `{cmd_label}` Preflight Failed — PR #{pr_number}"
 
     lines = [
         heading,
@@ -766,19 +959,35 @@ def render_preflight_report(plan: dict, *, pr_number: int, actor: str, dry_run: 
     ]
     if dry_run and passed:
         steps: list[str] = []
+        source_root = str(plan.get("source_root") or "tasks")
+        target_root = str(plan.get("target_root") or ("lite" if is_lite else "tasks"))
+        target_release = str(plan.get("target_release") or ("lite" if is_lite else "admitted"))
         if plan.get("has_data_json"):
             hf_info = plan.get("hf_info") or {}
             if hf_info.get("state") == "already_merged":
                 steps.append(f"Skip HF PR merge (`{DEFAULT_HF_REPO}` `main` already matches `data.json`).")
             else:
                 steps.append(f"Merge HF PR `refs/pr/{hf_info.get('hf_pr_num')}` into `{DEFAULT_HF_REPO}` `main`.")
-            steps.append("Run `python3 skills/sync-data/sync.py publish-meta --direct` to refresh HF dataset card.")
+            split_flag = f"--split {plan['task_id']}={'lite' if target_release == 'lite' else 'core'}" if plan.get("task_id") else ""
+            meta_cmd = f"python3 skills/sync-data/sync.py publish-meta --direct{' ' + split_flag if split_flag else ''}"
+            steps.append(f"Run `{meta_cmd}` to refresh HF dataset card.")
             steps.append(f"Verify `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
         if plan.get("pr_kind") == "new task":
-            if plan.get("current_release") == "admitted":
+            if source_root == target_root and plan.get("current_release") == target_release:
                 steps.append(
-                    f"`tasks/{plan['task_id']}/task.toml` already has `release = \"admitted\"` "
+                    f"`{target_root}/{plan['task_id']}/task.toml` already has `release = \"{target_release}\"` "
                     "(no commit needed; re-trigger and wait for `Land Gate` if not already green)."
+                )
+            elif target_release == "lite":
+                move_note = (
+                    f"Move `tasks/{plan['task_id']}/` -> `lite/{plan['task_id']}/` and set "
+                    if source_root != target_root
+                    else "Set "
+                )
+                steps.append(
+                    f"{move_note}`[metadata].release = \"lite\"` (0 pts, Acknowledgements) in `lite/{plan['task_id']}/task.toml`, "
+                    "validate with trusted `python3 -m frontierwork validate` (zero PR-branch code execution), "
+                    "sync contributor docs, push commit to PR branch, and wait for `check` + `Proposal Gate` + `Land Gate`."
                 )
             else:
                 steps.append(
@@ -788,8 +997,9 @@ def render_preflight_report(plan: dict, *, pr_number: int, actor: str, dry_run: 
                 )
         steps.append(f"Squash-merge PR #{pr_number} with exact `sha` match (`match_head_commit`).")
         if plan.get("pr_kind") == "new task":
-            steps.append("Post landed summary on PR and update linked Discord Forum thread to **Merged / Admitted**.")
-        lines.extend(["", "**Planned execution steps on `/land`:**", *[f"{i}. {s}" for i, s in enumerate(steps, 1)]])
+            status_word = "**Merged / Lite (0 pts)**" if target_release == "lite" else "**Merged / Admitted**"
+            steps.append(f"Post landed summary on PR and update linked Discord Forum thread to {status_word}.")
+        lines.extend(["", f"**Planned execution steps on `{cmd_label}`:**", *[f"{i}. {s}" for i, s in enumerate(steps, 1)]])
     if run_url:
         lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
     return "\n".join(lines).strip() + "\n"
@@ -802,25 +1012,40 @@ def render_fork_fallback_comment(
     head_ref: str,
     hf_completed: bool,
     reason: str,
+    source_root: str = "tasks",
+    target_release: str = "admitted",
     run_url: str = "",
 ) -> str:
+    is_lite = target_release == "lite"
+    cmd_label = "/land --lite" if is_lite else "/land"
     hf_note = (
-        f"Steps 1–3 on `{DEFAULT_HF_REPO}` `main` already succeeded and verified; re-running `/land` will skip HF merge idempotently."
+        f"Steps 1–3 on `{DEFAULT_HF_REPO}` `main` already succeeded and verified; re-running `{cmd_label}` will skip HF merge idempotently."
         if hf_completed
         else "No GitHub merge was performed."
     )
+    if is_lite:
+        move_step = f"git mv {source_root}/{task_id} lite/{task_id} && " if source_root != "lite" else ""
+        cmds = [
+            f'{move_step}python3 -c \'from pathlib import Path; p=Path("lite/{task_id}/task.toml"); p.write_text(p.read_text().replace("release = \\"candidate\\"", "release = \\"lite\\"", 1))\'',
+            f'python3 -m frontierwork sync && git add -A && git commit -m "chore(lite): move {task_id} to lite" && git push',
+            f"# Once CI is green on the new commit, comment /confirm (if needed) and /land --lite on PR #{pr_number}",
+        ]
+    else:
+        cmds = [
+            f'python3 -c \'from pathlib import Path; p=Path("tasks/{task_id}/task.toml"); p.write_text(p.read_text().replace("release = \\"candidate\\"", "release = \\"admitted\\"", 1))\'',
+            f'git add tasks/{task_id}/task.toml && git commit -m "chore(tasks): mark {task_id} as admitted" && git push',
+            f"# Once CI is green on the new commit, comment /confirm (if needed) and /land on PR #{pr_number}",
+        ]
     lines = [
-        f"### `/land` Paused — Cannot Push `release = \"admitted\"` to PR Branch",
+        f'### `{cmd_label}` Paused — Cannot Push `release = "{target_release}"` to PR Branch',
         "",
-        f"Could not push the `[metadata].release = \"admitted\"` commit to branch `{head_ref}` on PR #{pr_number}: {reason}",
+        f'Could not push the `[metadata].release = "{target_release}"` commit to branch `{head_ref}` on PR #{pr_number}: {reason}',
         "",
         hf_note,
         "",
         "**Fallback (3 lines on the PR branch):**",
         "```bash",
-        f'python3 -c \'from pathlib import Path; p=Path("tasks/{task_id}/task.toml"); p.write_text(p.read_text().replace("release = \\"candidate\\"", "release = \\"admitted\\"", 1))\'',
-        f'git add tasks/{task_id}/task.toml && git commit -m "chore(tasks): mark {task_id} as admitted" && git push',
-        f"# Once CI is green on the new commit, comment /confirm (if needed) and /land on PR #{pr_number}",
+        *cmds,
         "```",
     ]
     if run_url:
@@ -842,12 +1067,20 @@ def _git_auth_header(token: str) -> str:
     return f"AUTHORIZATION: basic {encoded}"
 
 
-def run_publish_meta(repo_root: Path, hf_write_token: str) -> tuple[bool, str]:
+def run_publish_meta(
+    repo_root: Path,
+    hf_write_token: str,
+    splits: dict[str, str] | None = None,
+) -> tuple[bool, str]:
     env = _clean_check_env()
     env["HF_TOKEN"] = hf_write_token
     env["HUGGING_FACE_HUB_TOKEN"] = hf_write_token
+    cmd = [sys.executable, "-B", str(repo_root / "skills" / "sync-data" / "sync.py"), "publish-meta", "--direct"]
+    for tid, split in sorted((splits or {}).items()):
+        if tid and split:
+            cmd.extend(["--split", f"{tid}={split}"])
     done = subprocess.run(
-        [sys.executable, "-B", str(repo_root / "skills" / "sync-data" / "sync.py"), "publish-meta", "--direct"],
+        cmd,
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -857,7 +1090,13 @@ def run_publish_meta(repo_root: Path, hf_write_token: str) -> tuple[bool, str]:
     return done.returncode == 0, output[-1200:]
 
 
-def validate_modified_task(repo_root: Path, task_dir: Path, *, run_fn=subprocess.run) -> tuple[bool, str]:
+def validate_modified_task(
+    repo_root: Path,
+    task_dir: Path,
+    *,
+    target_release: str = "admitted",
+    run_fn=subprocess.run,
+) -> tuple[bool, str]:
     checked = run_fn(
         [sys.executable, "-B", "-m", "frontierwork", "validate", str(task_dir)],
         cwd=repo_root,
@@ -867,7 +1106,7 @@ def validate_modified_task(repo_root: Path, task_dir: Path, *, run_fn=subprocess
     )
     if checked.returncode != 0:
         detail = (checked.stderr or checked.stdout or "").strip()[-1000:]
-        return False, f"`python3 -m frontierwork validate` failed after setting release = \"admitted\":\n```\n{detail}\n```"
+        return False, f'`python3 -m frontierwork validate` failed after setting release = "{target_release}":\n```\n{detail}\n```'
     if (task_dir / "admission.json").is_file():
         if str(repo_root) not in sys.path:
             sys.path.insert(0, str(repo_root))
@@ -875,7 +1114,7 @@ def validate_modified_task(repo_root: Path, task_dir: Path, *, run_fn=subprocess
 
         recorded = fw_record.load(task_dir)
         if not isinstance(recorded, dict) or recorded.get("content_sha256") != fw_record.content_hash(task_dir):
-            return False, "`admission.json` `content_sha256` mismatch after setting release = \"admitted\"."
+            return False, f'`admission.json` `content_sha256` mismatch after setting release = "{target_release}".'
     return True, ""
 
 
@@ -886,9 +1125,12 @@ def push_admitted_release_commit(
     task_id: str,
     expected_head_sha: str,
     token: str,
+    source_root: str = "tasks",
+    target_release: str = "admitted",
     repo_root: Path = REPO_ROOT,
     validate_task_fn=validate_modified_task,
 ) -> str:
+    target_root = "lite" if target_release == "lite" else "tasks"
     head = pr.get("head") or {}
     head_ref = str(head.get("ref") or "").strip()
     head_repo = head.get("repo") or {}
@@ -926,19 +1168,44 @@ def push_admitted_release_commit(
                 f"PR branch `{head_ref}` moved concurrently (`{actual_sha[:7]}` != expected `{expected_head_sha[:7]}`); aborting before push."
             )
 
-        toml_path = work / "tasks" / task_id / "task.toml"
-        if not toml_path.is_file():
-            raise LandStepError(f"Missing `tasks/{task_id}/task.toml` on branch `{head_ref}`.")
-        updated, changed = flip_release_to_admitted(toml_path.read_text(encoding="utf-8"))
-        if not changed:
-            return actual_sha
-        toml_path.write_text(updated, encoding="utf-8")
+        moved = False
+        if source_root != target_root:
+            src_dir = work / source_root / task_id
+            dst_dir = work / target_root / task_id
+            if not src_dir.is_dir():
+                raise LandStepError(f"Missing `{source_root}/{task_id}/` on branch `{head_ref}`.")
+            if dst_dir.exists():
+                raise LandStepError(f"Destination `{target_root}/{task_id}/` already exists on branch `{head_ref}`.")
+            dst_dir.parent.mkdir(parents=True, exist_ok=True)
+            mv_res = subprocess.run(
+                ["git", "mv", f"{source_root}/{task_id}", f"{target_root}/{task_id}"],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                env=git_env,
+            )
+            if mv_res.returncode != 0:
+                raise LandStepError(f"git mv failed: {(mv_res.stderr or mv_res.stdout).strip()[-600:]}")
+            moved = True
 
-        val_ok, val_err = validate_task_fn(repo_root, work / "tasks" / task_id)
+        toml_path = work / target_root / task_id / "task.toml"
+        if not toml_path.is_file():
+            raise LandStepError(f"Missing `{target_root}/{task_id}/task.toml` on branch `{head_ref}`.")
+        updated, changed = flip_release(toml_path.read_text(encoding="utf-8"), target_release=target_release)
+        if not changed and not moved:
+            return actual_sha
+        if changed:
+            toml_path.write_text(updated, encoding="utf-8")
+
+        val_params = inspect.signature(validate_task_fn).parameters
+        if "target_release" in val_params:
+            val_ok, val_err = validate_task_fn(repo_root, work / target_root / task_id, target_release=target_release)
+        else:
+            val_ok, val_err = validate_task_fn(repo_root, work / target_root / task_id)
         if not val_ok:
             raise LandStepError(val_err)
 
-        staged = [f"tasks/{task_id}/task.toml"]
+        staged = [f"{target_root}/{task_id}/task.toml"]
         if (work / "contributors.toml").is_file():
             if str(repo_root) not in sys.path:
                 sys.path.insert(0, str(repo_root))
@@ -949,7 +1216,9 @@ def push_admitted_release_commit(
             try:
                 staged.extend(fw_sync.sync_contributor_docs(work))
             except fw_spec.TaskError as exc:
-                raise LandStepError(f"Failed to regenerate `{fw_credits.DOC}` after setting release = \"admitted\": {exc}")
+                raise LandStepError(
+                    f'Failed to regenerate `{fw_credits.DOC}` after setting release = "{target_release}": {exc}'
+                )
 
         subprocess.run(["git", "config", "user.name", "frontierwork-bot"], cwd=work, check=True, env=git_env)
         subprocess.run(
@@ -959,8 +1228,13 @@ def push_admitted_release_commit(
             env=git_env,
         )
         subprocess.run(["git", "add", *staged], cwd=work, check=True, env=git_env)
+        commit_msg = (
+            f"chore(lite): move {task_id} to lite"
+            if target_release == "lite"
+            else f"chore(tasks): mark {task_id} as admitted"
+        )
         subprocess.run(
-            ["git", "commit", "-m", f"chore(tasks): mark {task_id} as admitted"],
+            ["git", "commit", "-m", commit_msg],
             cwd=work,
             check=True,
             capture_output=True,
@@ -1014,11 +1288,56 @@ def rerun_land_gate_workflow(
     return True, run_id, f"Re-triggered `Land Gate` workflow run `{run_id}` on `{head_sha[:7]}`."
 
 
+def approve_fork_workflow_runs(
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    fallback_token: str = "",
+    api_fn=gh_api,
+    approved_ids: set[int] | None = None,
+) -> list[int]:
+    if not head_sha or not token:
+        return []
+    seen = approved_ids or set()
+    code, payload = api_fn(
+        f"repos/{repo}/actions/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=30",
+        token,
+    )
+    if (code != 200 or not isinstance(payload, dict)) and fallback_token and fallback_token != token:
+        code, payload = api_fn(
+            f"repos/{repo}/actions/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=30",
+            fallback_token,
+        )
+    if code != 200 or not isinstance(payload, dict):
+        return []
+    approved: list[int] = []
+    for run in payload.get("workflow_runs") or []:
+        if not isinstance(run, dict):
+            continue
+        if str(run.get("event") or "").lower() != "pull_request":
+            continue
+        status = str(run.get("status") or "").lower()
+        conclusion = str(run.get("conclusion") or "").lower()
+        if status != "action_required" and conclusion != "action_required":
+            continue
+        run_id = int(run.get("id") or 0)
+        if run_id <= 0 or run_id in seen:
+            continue
+        rc, _ = api_fn(f"repos/{repo}/actions/runs/{run_id}/approve", token, method="POST")
+        if not (200 <= rc < 300) and fallback_token and fallback_token != token:
+            rc, _ = api_fn(f"repos/{repo}/actions/runs/{run_id}/approve", fallback_token, method="POST")
+        if 200 <= rc < 300:
+            approved.append(run_id)
+    return approved
+
+
 def wait_for_required_checks(
     repo: str,
     head_sha: str,
     token: str,
     *,
+    approve_token: str = "",
     api_fn=gh_api,
     sleep_fn=time.sleep,
     time_fn=time.monotonic,
@@ -1029,10 +1348,12 @@ def wait_for_required_checks(
     required: tuple[tuple[str, tuple[str, ...]], ...] = LAND_REQUIRED_CHECKS,
     ignore_failed_run_ids: set[int] | frozenset[int] | None = None,
     rerun_grace_s: float = 60.0,
+    fork_sync_grace_s: float = 60.0,
 ) -> tuple[bool, str]:
     deadline = time_fn() + timeout_s
     start = time_fn()
     check_names = ", ".join(f"`{label}`" for label, _ in required)
+    approved_fork_runs: set[int] = set()
     while True:
         now = time_fn()
         active_ignore = ignore_failed_run_ids if (ignore_failed_run_ids and (now - start) < rerun_grace_s) else None
@@ -1046,6 +1367,37 @@ def wait_for_required_checks(
         )
         if res["ok"]:
             return True, f"All required checks ({check_names}) passed on `{head_sha[:7]}`."
+        if res.get("api_error") == 422 and (now - start) < fork_sync_grace_s and now < deadline:
+            sleep_fn(poll_interval_s)
+            continue
+        only_action_required = (
+            res["any_failed"]
+            and not res.get("api_error")
+            and all(
+                v["ok"] or v["status"] in ("pending", "missing", "action_required")
+                for v in res["checks"].values()
+            )
+            and any(v["status"] == "action_required" for v in res["checks"].values())
+        )
+        if (res["total_runs"] == 0 or only_action_required) and (now - start) < fork_sync_grace_s:
+            primary_approve = (approve_token or "").strip() or token
+            fallback_approve = token if primary_approve != token else ""
+            newly_approved = approve_fork_workflow_runs(
+                repo,
+                head_sha,
+                primary_approve,
+                fallback_token=fallback_approve,
+                api_fn=api_fn,
+                approved_ids=approved_fork_runs,
+            )
+            if newly_approved:
+                approved_fork_runs.update(newly_approved)
+                if now < deadline:
+                    sleep_fn(poll_interval_s)
+                    continue
+        if only_action_required and approved_fork_runs and (now - start) < rerun_grace_s and now < deadline:
+            sleep_fn(poll_interval_s)
+            continue
         if res["any_failed"]:
             failed = ", ".join(f"`{k}`={v['status']}" for k, v in res["checks"].items() if not v["ok"])
             return False, f"Required check(s) failed on `{head_sha[:7]}`: {failed}."
@@ -1071,6 +1423,7 @@ def execute_land(
     *,
     checks_token: str | None = None,
     dry_run: bool = False,
+    lite: bool = False,
     hf_read_token: str = "",
     hf_write_token: str = "",
     has_land_bot_token: bool = True,
@@ -1086,6 +1439,7 @@ def execute_land(
     fetch_file_fn=None,
     publish_meta_fn=run_publish_meta,
     push_admitted_fn=push_admitted_release_commit,
+    close_superseded_hf_fn=close_superseded_hf_prs,
     discord_post_fn=discord_notify.post_thread_embed,
     sleep_fn=time.sleep,
     time_fn=time.monotonic,
@@ -1118,6 +1472,7 @@ def execute_land(
         token,
         checks_token=eff_checks_token,
         dry_run=dry_run,
+        lite=lite,
         hf_read_token=hf_read_token,
         hf_write_token=hf_write_token,
         api_fn=api_fn,
@@ -1131,7 +1486,7 @@ def execute_land(
     )
     if not plan["ok"]:
         report = scrub_secrets(
-            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=dry_run, run_url=run_url),
+            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=dry_run, lite=lite, run_url=run_url),
             secrets_to_scrub,
         )
         post_canary_comment(repo, pr_number, report, token, api_fn=api_fn)
@@ -1139,7 +1494,7 @@ def execute_land(
 
     if dry_run:
         report = scrub_secrets(
-            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=True, run_url=run_url),
+            render_preflight_report(plan, pr_number=pr_number, actor=actor, dry_run=True, lite=lite, run_url=run_url),
             secrets_to_scrub,
         )
         post_canary_comment(repo, pr_number, report, token, api_fn=api_fn)
@@ -1151,6 +1506,11 @@ def execute_land(
     head_sha = plan["head_sha"]
     pr_kind = plan["pr_kind"]
     task_id = plan["task_id"]
+    source_root = str(plan.get("source_root") or "tasks")
+    target_root = str(plan.get("target_root") or "tasks")
+    target_release = str(plan.get("target_release") or "admitted")
+    is_lite = target_release == "lite"
+    cmd_label = "/land --lite" if is_lite else "/land"
     completed_steps: list[str] = []
     hf_completed = False
     hf_summary = ""
@@ -1165,21 +1525,26 @@ def execute_land(
                 DEFAULT_HF_REPO,
                 hf_pr_num,
                 hf_write_token,
-                comment=f"Merged via FrontierWork /land for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
+                comment=f"Merged via FrontierWork {cmd_label} for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
                 opener=hf_opener,
             )
             if not (200 <= mcode < 300 or mcode == 409):
                 _post_err(
-                    f"`/land` Failed at Step 1 (HF PR Merge) — PR #{pr_number}",
+                    f"`{cmd_label}` Failed at Step 1 (HF PR Merge) — PR #{pr_number}",
                     f"Could not merge HF PR `refs/pr/{hf_pr_num}` on `{DEFAULT_HF_REPO}` (HTTP {mcode}): `{mresp}`",
                 )
                 return 1
             completed_steps.append(f"Merged HF PR `refs/pr/{hf_pr_num}` into `{DEFAULT_HF_REPO}` `main`.")
 
-        meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token)
+        split_overrides = {task_id: ("lite" if is_lite else "core")} if task_id else None
+        pub_params = inspect.signature(publish_meta_fn).parameters
+        if "splits" in pub_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pub_params.values()):
+            meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token, splits=split_overrides)
+        else:
+            meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token)
         if not meta_ok:
             _post_err(
-                f"`/land` Failed at Step 2 (HF Dataset Card Refresh) — PR #{pr_number}",
+                f"`{cmd_label}` Failed at Step 2 (HF Dataset Card Refresh) — PR #{pr_number}",
                 f"`skills/sync-data/sync.py publish-meta --direct` failed:\n```\n{meta_out}\n```",
             )
             return 1
@@ -1202,29 +1567,48 @@ def execute_land(
                 sleep_fn(2)
         if not main_ok:
             _post_err(
-                f"`/land` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
+                f"`{cmd_label}` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
                 f"Manifest verification on `{DEFAULT_HF_REPO}` `main` failed after merge: {main_msg}",
             )
             return 1
         hf_completed = True
         hf_summary = f"Verified on `{DEFAULT_HF_REPO}` `main` ({main_msg})"
         completed_steps.append(f"Verified `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+        if task_id and hf_write_token and close_superseded_hf_fn is not None:
+            closed_hf = close_superseded_hf_fn(
+                DEFAULT_HF_REPO,
+                task_id,
+                hf_info.get("hf_pr_num"),
+                hf_write_token,
+                pr_number=pr_number,
+                opener=hf_opener,
+            )
+            if closed_hf:
+                refs = ", ".join(f"`refs/pr/{n}`" for n in closed_hf)
+                completed_steps.append(f"Closed superseded HF PR(s) for `{task_id}`: {refs}.")
 
     merge_sha = head_sha
     if pr_kind == "new task":
-        if plan["current_release"] == "admitted":
-            completed_steps.append(f"`tasks/{task_id}/task.toml` already had `release = \"admitted\"`.")
+        if source_root == target_root and plan["current_release"] == target_release:
+            completed_steps.append(f'`{target_root}/{task_id}/task.toml` already had `release = "{target_release}"`.')
         else:
             head_ref = str((pr.get("head") or {}).get("ref") or "")
             try:
-                new_sha = push_admitted_fn(
-                    repo=repo,
-                    pr=pr,
-                    task_id=task_id,
-                    expected_head_sha=head_sha,
-                    token=token,
-                    repo_root=repo_root,
-                )
+                push_kwargs = {
+                    "repo": repo,
+                    "pr": pr,
+                    "task_id": task_id,
+                    "expected_head_sha": head_sha,
+                    "token": token,
+                    "repo_root": repo_root,
+                }
+                push_params = inspect.signature(push_admitted_fn).parameters
+                accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in push_params.values())
+                if accepts_var_kw or "source_root" in push_params:
+                    push_kwargs["source_root"] = source_root
+                if accepts_var_kw or "target_release" in push_params:
+                    push_kwargs["target_release"] = target_release
+                new_sha = push_admitted_fn(**push_kwargs)
             except ForkPushBlockedError as exc:
                 fallback_md = scrub_secrets(
                     render_fork_fallback_comment(
@@ -1233,6 +1617,8 @@ def execute_land(
                         head_ref=head_ref,
                         hf_completed=hf_completed,
                         reason=str(exc),
+                        source_root=source_root,
+                        target_release=target_release,
                         run_url=run_url,
                     ),
                     secrets_to_scrub,
@@ -1241,13 +1627,20 @@ def execute_land(
                 return 1
             except Exception as exc:
                 _post_err(
-                    f"`/land` Failed at Step 4 (`release = \"admitted\"`) — PR #{pr_number}",
-                    f"Failed while preparing admitted release commit: {exc}",
+                    f'`{cmd_label}` Failed at Step 4 (`release = "{target_release}"`) — PR #{pr_number}',
+                    f'Failed while preparing `release = "{target_release}"` commit: {exc}',
                 )
                 return 1
             if new_sha != head_sha:
                 merge_sha = new_sha
-                completed_steps.append(f"Committed `[metadata].release = \"admitted\"` (`{merge_sha[:7]}`) to `{head_ref}`.")
+                if source_root != target_root:
+                    completed_steps.append(
+                        f'Moved `{source_root}/{task_id}` -> `{target_root}/{task_id}` and committed `[metadata].release = "{target_release}"` (`{merge_sha[:7]}`) to `{head_ref}`.'
+                    )
+                else:
+                    completed_steps.append(
+                        f'Committed `[metadata].release = "{target_release}"` (`{merge_sha[:7]}`) to `{head_ref}`.'
+                    )
         stale_land_ids: set[int] = set()
         if merge_sha == head_sha:
             pre_land = evaluate_required_checks(
@@ -1268,8 +1661,8 @@ def execute_land(
                 )
                 if not rerun_ok:
                     _post_err(
-                        f"`/land` Failed at Step 4 (Re-trigger `Land Gate`) — PR #{pr_number}",
-                        f"{rerun_msg}. Manually re-run the `Land Gate` workflow on PR #{pr_number}, then re-run `/land`.",
+                        f"`{cmd_label}` Failed at Step 4 (Re-trigger `Land Gate`) — PR #{pr_number}",
+                        f"{rerun_msg}. Manually re-run the `Land Gate` workflow on PR #{pr_number}, then re-run `{cmd_label}`.",
                     )
                     return 1
                 completed_steps.append(rerun_msg)
@@ -1277,6 +1670,7 @@ def execute_land(
             repo,
             merge_sha,
             eff_checks_token,
+            approve_token=token,
             api_fn=api_fn,
             sleep_fn=sleep_fn,
             time_fn=time_fn,
@@ -1288,7 +1682,7 @@ def execute_land(
         )
         if not ci_ok:
             _post_err(
-                f"`/land` Failed at Step 4 (Post-Bump CI Wait) — PR #{pr_number}",
+                f"`{cmd_label}` Failed at Step 4 (Post-Bump CI Wait) — PR #{pr_number}",
                 ci_msg,
             )
             return 1
@@ -1307,17 +1701,55 @@ def execute_land(
     if merge_code != 200 or not isinstance(merge_resp, dict) or not merge_resp.get("merged"):
         msg = merge_resp.get("message") if isinstance(merge_resp, dict) else str(merge_resp)
         _post_err(
-            f"`/land` Failed at Step 5 (GitHub Squash-Merge) — PR #{pr_number}",
+            f"`{cmd_label}` Failed at Step 5 (GitHub Squash-Merge) — PR #{pr_number}",
             f"Squash-merge rejected for exact commit `{merge_sha}` (HTTP {merge_code}): `{msg}`",
         )
         return 1
     merged_sha = str(merge_resp.get("sha") or merge_sha)
     completed_steps.append(f"Squash-merged PR #{pr_number} into `{plan['base_ref']}` (merge commit `{merged_sha[:12]}`).")
 
+    try:
+        set_pr_state_label(repo, pr_number, None, eff_checks_token, api_fn=api_fn)
+    except Exception:
+        pass
+
+    proposal = plan.get("proposal")
+    if (
+        pr_kind == "new task"
+        and isinstance(proposal, dict)
+        and proposal.get("number")
+        and str(proposal.get("state") or "open").lower() != "closed"
+    ):
+        prop_num = int(proposal["number"])
+        try:
+            close_code, _ = api_fn(
+                f"repos/{repo}/issues/{prop_num}",
+                eff_checks_token,
+                method="PATCH",
+                body={"state": "closed", "state_reason": "completed"},
+            )
+            if 200 <= close_code < 300:
+                task_ref = f"`{target_root}/{task_id}/`" if task_id else f"PR #{pr_number}"
+                post_canary_comment(
+                    repo,
+                    prop_num,
+                    f"Landed into {task_ref} (`release = \"{target_release}\"`) via PR #{pr_number} (`{merged_sha[:12]}`). Closing this proposal issue.\n",
+                    eff_checks_token,
+                    api_fn=api_fn,
+                )
+                completed_steps.append(f"Closed linked Proposal Issue #{prop_num}.")
+        except Exception:
+            pass
+
     land_marker = f"<!-- frontierwork-pr-landed:sha={merged_sha}:by={sanitize_marker_value(actor, 64)} -->"
+    title_suffix = (
+        (" to Lite (0 pts)" if is_lite else " & Admitted")
+        if pr_kind == "new task"
+        else ""
+    )
     summary_lines = [
         land_marker,
-        f"### PR #{pr_number} Landed" + (" & Admitted" if pr_kind == "new task" else ""),
+        f"### PR #{pr_number} Landed{title_suffix}",
         "",
         f"Landed by @{actor.lstrip('@')} (`{pr_kind}`) into `{plan['base_ref']}` at commit `{merged_sha}`.",
         "",
@@ -1333,7 +1765,6 @@ def execute_land(
         api_fn=api_fn,
     )
 
-    proposal = plan.get("proposal")
     if isinstance(proposal, dict) and proposal.get("number"):
         webhook = os.environ.get("DISCORD_WEBHOOK_URL", "") if discord_webhook is None else discord_webhook
         if webhook.strip():
@@ -1346,6 +1777,8 @@ def execute_land(
                     merge_sha=merged_sha,
                     actor=actor,
                     task_id=task_id,
+                    task_path=f"{target_root}/{task_id}" if task_id else "",
+                    release=target_release,
                     hf_status=hf_summary,
                 )
                 discord_post_fn(webhook, thread_id=thread_id, embed=embed)
@@ -1380,6 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pr_number = int(os.environ.get("PR_NUMBER", "0").strip() or "0")
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+    lite = os.environ.get("LAND_LITE", "false").strip().lower() == "true"
     actor = os.environ.get("LAND_ACTOR", "").strip()
     checks_token = os.environ.get("GH_CHECKS_TOKEN", "").strip() or token
     hf_write_token = os.environ.get("HF_WRITE_TOKEN", "").strip()
@@ -1396,6 +1830,7 @@ def main(argv: list[str] | None = None) -> int:
         token,
         checks_token=checks_token,
         dry_run=dry_run,
+        lite=lite,
         hf_read_token=hf_read_token,
         hf_write_token=hf_write_token,
         has_land_bot_token=has_land_bot,

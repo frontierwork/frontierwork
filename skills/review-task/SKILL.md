@@ -134,8 +134,9 @@ steps below.
    `environment/setup.sh` and `ready.sh`, read them: `setup.sh` only prepares the
    machine and writes nothing the checks rely on outside the working directory, and
    `ready.sh` tests what the work needs and nothing about the result. Before
-   `/land` promotes to `admitted`, confirm `[metadata.credits]` and
-   `contributors.toml` registration are in place.
+   `/land` promotes to `admitted` (or `/land --lite` routes to `lite/` with
+   `0` credit points and no `[metadata.credits.bonus]`), confirm
+   `[metadata.credits]` and `contributors.toml` registration are in place.
 
 12. **Check record freshness.** Treat an existing `admission.json` as stale
    whenever task files, controls, image packages, setup scripts, permissions,
@@ -148,7 +149,7 @@ steps below.
 
 ## Report
 
-Give a verdict first: **admit**, **revise** or **reject**.
+Give a verdict first: **admit** (flagship `tasks/`), **lite** (verified but too easy/saturated for `tasks/`, 0 pts under `lite/`), **revise** or **reject**.
 
 - **Blocking**: every finding that must change before the task is merged, each
   with the file, what is wrong and what would fix it.
@@ -164,4 +165,4 @@ still uncover fundamental fairness/core-logic flaws (avoid endless model-driven
 patch churn that turns real work into an artificially patched puzzle). Everything
 else is a revision.
 
-Only a maintainer sets `[metadata].release = "admitted"`.
+Only a maintainer sets `[metadata].release = "admitted"` (or `"lite"` under `lite/`).

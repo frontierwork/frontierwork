@@ -231,14 +231,16 @@ def build_provider_signoff_embed(
     head_sha: str,
     task_id: str,
     reviewer: str,
+    task_path: str = "",
     hf_browse_url: str = "",
     hf_pr_url: str = "",
     proposer: str = "",
 ) -> dict:
+    shown_path = task_path or f"tasks/{task_id}"
     fields = [
         {"name": "Pull Request", "value": _truncate(f"[PR #{pr_number}]({pr_url}) — {pr_title}", 1024), "inline": False},
         {"name": "Commit (`head_sha`)", "value": f"`{head_sha}`", "inline": True},
-        {"name": "Task / Approved By", "value": _truncate(f"`tasks/{task_id}` · @{reviewer.lstrip('@')}", 1024), "inline": True},
+        {"name": "Task / Approved By", "value": _truncate(f"`{shown_path}` · @{reviewer.lstrip('@')}", 1024), "inline": True},
     ]
     if proposer:
         fields.append({"name": "Provider / Proposer", "value": _truncate(proposer, 1024), "inline": True})
@@ -275,6 +277,7 @@ def build_provider_confirmed_embed(
     actor: str,
     delegate: str = "",
     task_id: str = "",
+    task_path: str = "",
 ) -> dict:
     who = f"@{actor.lstrip('@')}"
     if delegate:
@@ -284,11 +287,12 @@ def build_provider_confirmed_embed(
         {"name": "Confirmed Commit", "value": f"`{head_sha}`", "inline": True},
         {"name": "Confirmed By", "value": _truncate(who, 1024), "inline": True},
     ]
-    if task_id:
-        fields.append({"name": "Task", "value": f"`tasks/{task_id}`", "inline": True})
+    shown_path = task_path or (f"tasks/{task_id}" if task_id else "")
+    if shown_path:
+        fields.append({"name": "Task", "value": f"`{shown_path}`", "inline": True})
     fields.append({
         "name": "Next Step",
-        "value": "State label switched to `ready`. Maintainers (`maintain`/`admin`) can run `/land --dry-run` or `/land` on the PR.",
+        "value": "State label switched to `ready`. Maintainers (`maintain`/`admin`) can run `/land --dry-run`, `/land`, or `/land --lite` on the PR.",
         "inline": False,
     })
     return {
@@ -307,20 +311,26 @@ def build_pr_landed_embed(
     merge_sha: str,
     actor: str,
     task_id: str = "",
+    task_path: str = "",
+    release: str = "admitted",
     hf_status: str = "",
 ) -> dict:
+    is_lite = release == "lite"
+    status_text = "✅ **Merged / Lite (0 pts)**" if is_lite else "✅ **Merged / Admitted**"
+    title_prefix = "Merged to Lite" if is_lite else "Merged & Admitted"
+    shown_path = task_path or (f"{'lite' if is_lite else 'tasks'}/{task_id}" if task_id else "")
     fields = [
         {"name": "Pull Request", "value": _truncate(f"[PR #{pr_number}]({pr_url}) — {pr_title}", 1024), "inline": False},
-        {"name": "Status", "value": "✅ **Merged / Admitted**", "inline": True},
+        {"name": "Status", "value": status_text, "inline": True},
         {"name": "Merge Commit", "value": f"`{merge_sha[:12]}`" if merge_sha else "merged", "inline": True},
         {"name": "Landed By", "value": f"@{actor.lstrip('@')}", "inline": True},
     ]
-    if task_id:
-        fields.append({"name": "Task", "value": f"`tasks/{task_id}` (`release = \"admitted\"`)", "inline": True})
+    if shown_path:
+        fields.append({"name": "Task", "value": f'`{shown_path}` (`release = "{release}"`)', "inline": True})
     if hf_status:
         fields.append({"name": "Hugging Face Data", "value": _truncate(hf_status, 1024), "inline": False})
     return {
-        "title": _truncate(f"Merged & Admitted — PR #{pr_number}", 256),
+        "title": _truncate(f"{title_prefix} — PR #{pr_number}", 256),
         "url": pr_url,
         "color": 0x57F287,
         "fields": fields,

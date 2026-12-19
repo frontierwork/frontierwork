@@ -49,7 +49,7 @@ def _classify_pr(
     api_fn=gh_api,
     list_files_fn=None,
     existing_tasks_fn=pr_overview.existing_tasks_on_base,
-) -> tuple[list[str], str]:
+) -> tuple[list[str], str, dict[str, str], list[dict]]:
     files = (
         list_files_fn(repo, pr_number, token)
         if list_files_fn is not None
@@ -57,7 +57,12 @@ def _classify_pr(
     )
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
-    return task_ids, pr_kind
+    roots = pr_overview.task_roots_in_files(files)
+    if pr_kind == "new task":
+        new_ids, _, _ = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
+        if new_ids:
+            task_ids = new_ids
+    return task_ids, pr_kind, roots, files
 
 
 def render_provider_signoff_comment(
@@ -66,12 +71,14 @@ def render_provider_signoff_comment(
     head_sha: str,
     task_id: str,
     reviewer: str,
+    task_path: str = "",
     pr_author: str = "",
     proposer: str = "",
     proposal_number: int | None = None,
     hf_browse_url: str = "",
     hf_pr_url: str = "",
 ) -> str:
+    shown_path = task_path or f"tasks/{task_id}"
     mentions: list[str] = []
     seen: set[str] = set()
     for raw in (pr_author, proposer):
@@ -85,14 +92,14 @@ def render_provider_signoff_comment(
         format_signoff_marker(head_sha, reviewer),
         "### Provider Final Sign-Off Requested (`waiting on provider`)",
         "",
-        f"{cc_line}Reviewer @{reviewer.lstrip('@')} approved PR #{pr_number} (`tasks/{task_id}`) at commit `{head_sha}`.",
+        f"{cc_line}Reviewer @{reviewer.lstrip('@')} approved PR #{pr_number} (`{shown_path}`) at commit `{head_sha}`.",
         "",
     ]
     if proposal_number:
         lines.append(f"- **Linked Proposal**: `#{proposal_number}`")
     lines.append(f"- **Reviewed Commit (`head_sha`)**: `{head_sha}`")
     if hf_browse_url:
-        hf_line = f"- **Hugging Face Data**: [Browse `tasks/{task_id}` payload on HF]({hf_browse_url})"
+        hf_line = f"- **Hugging Face Data**: [Browse `{shown_path}` payload on HF]({hf_browse_url})"
         if hf_pr_url:
             hf_line += f" ([HF PR]({hf_pr_url}))"
         lines.append(hf_line)
@@ -117,6 +124,7 @@ def _notify_provider_signoff(
     reviewer: str,
     token: str,
     *,
+    task_path: str = "",
     api_fn=gh_api,
     is_land_maintainer_fn=is_land_maintainer,
     discord_webhook: str | None = None,
@@ -175,6 +183,7 @@ def _notify_provider_signoff(
             pr_number=pr_number,
             head_sha=head_sha,
             task_id=task_id,
+            task_path=task_path,
             reviewer=reviewer,
             pr_author=pr_author,
             proposer=proposer,
@@ -198,6 +207,7 @@ def _notify_provider_signoff(
         pr_url=pr_url,
         head_sha=head_sha,
         task_id=task_id,
+        task_path=task_path,
         reviewer=reviewer,
         hf_browse_url=hf_browse,
         hf_pr_url=hf_pr_link,
@@ -232,7 +242,7 @@ def process_event(
             _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
             return
         if action in ("opened", "ready_for_review", "reopened", "synchronize"):
-            task_ids, _ = _classify_pr(
+            task_ids, _, _, _ = _classify_pr(
                 repo,
                 pr_number,
                 token,
@@ -259,7 +269,7 @@ def process_event(
             return
         if not is_maintainer_fn(repo, reviewer, token):
             return
-        task_ids, pr_kind = _classify_pr(
+        task_ids, pr_kind, roots, _ = _classify_pr(
             repo,
             pr_number,
             token,
@@ -282,12 +292,15 @@ def process_event(
                 _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
                 return
             if pr_kind == "new task" and task_ids:
+                primary_id = task_ids[0]
+                primary_path = f"{roots.get(primary_id, 'tasks')}/{primary_id}"
                 _notify_provider_signoff(
                     repo,
                     pr,
-                    task_ids[0],
+                    primary_id,
                     reviewer,
                     token,
+                    task_path=primary_path,
                     api_fn=api_fn,
                     is_land_maintainer_fn=is_land_maintainer_fn,
                     discord_webhook=discord_webhook,
@@ -295,6 +308,62 @@ def process_event(
                 )
             else:
                 _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
+        return
+
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs") or {}
+        try:
+            pr_number = int(str(inputs.get("pr_number") or "0").strip())
+        except ValueError:
+            return
+        if pr_number <= 0:
+            return
+        code, pr = api_fn(f"repos/{repo}/pulls/{pr_number}", token)
+        if code != 200 or not isinstance(pr, dict):
+            return
+        pr_state = str(pr.get("state") or "open").lower()
+        if pr_state != "open" or pr.get("draft"):
+            _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
+            return
+        task_ids, pr_kind, roots, _ = _classify_pr(
+            repo,
+            pr_number,
+            token,
+            api_fn=api_fn,
+            list_files_fn=list_files_fn,
+            existing_tasks_fn=existing_tasks_fn,
+        )
+        rev_summary = evaluate_pr_reviews(
+            repo,
+            pr_number,
+            token,
+            api_fn=api_fn,
+            is_maintainer_fn=is_maintainer_fn,
+        )
+        if rev_summary["available"] and rev_summary["changes_requested_by"]:
+            _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
+            return
+        if rev_summary["available"] and rev_summary["approvers"]:
+            if pr_kind == "new task" and task_ids:
+                primary_id = task_ids[0]
+                primary_path = f"{roots.get(primary_id, 'tasks')}/{primary_id}"
+                _notify_provider_signoff(
+                    repo,
+                    pr,
+                    primary_id,
+                    rev_summary["approvers"][-1],
+                    token,
+                    task_path=primary_path,
+                    api_fn=api_fn,
+                    is_land_maintainer_fn=is_land_maintainer_fn,
+                    discord_webhook=discord_webhook,
+                    discord_post_fn=discord_post_fn,
+                )
+            else:
+                _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
+            return
+        if task_ids:
+            _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
         return
 
     if event_name == "workflow_run":
@@ -312,7 +381,7 @@ def process_event(
             if pr_state != "open":
                 _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
                 continue
-            task_ids, _ = _classify_pr(
+            task_ids, pr_kind, _, _ = _classify_pr(
                 repo,
                 pr_number,
                 token,
@@ -337,7 +406,31 @@ def process_event(
             if conclusion in ("failure", "timed_out"):
                 _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
             elif conclusion == "success":
-                if not (current & set(STATE_LABELS)):
+                if pr_kind == "new task" and pr_head_sha and (current & {"waiting on provider", "ready"}):
+                    confirmed = find_provider_confirmation(
+                        repo,
+                        pr_number,
+                        pr_head_sha,
+                        token,
+                        api_fn=api_fn,
+                        is_land_maintainer_fn=is_land_maintainer_fn,
+                    )
+                    if confirmed:
+                        if "ready" not in current:
+                            _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
+                    elif has_signoff_marker_for_sha(
+                        repo,
+                        pr_number,
+                        pr_head_sha,
+                        token,
+                        api_fn=api_fn,
+                        is_land_maintainer_fn=is_land_maintainer_fn,
+                    ):
+                        if "waiting on provider" not in current:
+                            _set_state_label(repo, pr_number, "waiting on provider", token, api_fn=api_fn)
+                    else:
+                        _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
+                elif not (current & set(STATE_LABELS)):
                     _set_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=api_fn)
         return
 

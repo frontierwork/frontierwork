@@ -622,12 +622,18 @@ class ProviderConfirmTest(unittest.TestCase):
 
 class PrLandWorkflowTest(unittest.TestCase):
     def test_parse_land_command_and_flip_release(self):
-        self.assertEqual(pr_land.parse_land_command("> /land\n```\n/land\n```\n`/land`\n"), (False, False, ""))
-        self.assertEqual(pr_land.parse_land_command("/land"), (True, False, ""))
-        self.assertEqual(pr_land.parse_land_command("/land --dry-run"), (True, True, ""))
-        matched, _, err = pr_land.parse_land_command("/land --force")
+        self.assertEqual(pr_land.parse_land_command("> /land\n```\n/land\n```\n`/land`\n"), (False, False, False, ""))
+        self.assertEqual(pr_land.parse_land_command("/land"), (True, False, False, ""))
+        self.assertEqual(pr_land.parse_land_command("/land --dry-run"), (True, True, False, ""))
+        self.assertEqual(pr_land.parse_land_command("/land --lite"), (True, False, True, ""))
+        self.assertEqual(pr_land.parse_land_command("/land --lite --dry-run"), (True, True, True, ""))
+        self.assertEqual(pr_land.parse_land_command("/land --dry-run --lite"), (True, True, True, ""))
+        matched, _, _, err = pr_land.parse_land_command("/land --force")
         self.assertTrue(matched)
         self.assertIn("Unsupported", err)
+        matched_dup, _, _, err_dup = pr_land.parse_land_command("/land --lite --lite")
+        self.assertTrue(matched_dup)
+        self.assertIn("Unsupported", err_dup)
 
         updated, changed = pr_land.flip_release_to_admitted(SAMPLE_TASK_TOML)
         self.assertTrue(changed)
@@ -637,6 +643,13 @@ class PrLandWorkflowTest(unittest.TestCase):
         updated2, changed2 = pr_land.flip_release_to_admitted(updated)
         self.assertFalse(changed2)
         self.assertEqual(updated2, updated)
+
+        lite_toml, lite_changed = pr_land.flip_release(SAMPLE_TASK_TOML, target_release="lite")
+        self.assertTrue(lite_changed)
+        self.assertIn('release = "lite"', lite_toml)
+        lite_toml2, lite_changed2 = pr_land.flip_release(lite_toml, target_release="lite")
+        self.assertFalse(lite_changed2)
+        self.assertEqual(lite_toml2, lite_toml)
 
         with self.assertRaises(ValueError):
             pr_land.flip_release_to_admitted(SAMPLE_TASK_TOML.replace('"candidate"', '"format-example"'))
@@ -691,7 +704,26 @@ class PrLandWorkflowTest(unittest.TestCase):
             write_output_fn=outputs.update,
         )
         self.assertEqual(rc_wd, 0)
-        self.assertEqual(outputs, {"should_run": "true", "pr_number": "18", "dry_run": "false", "actor": "maint1"})
+        self.assertEqual(
+            outputs,
+            {"should_run": "true", "pr_number": "18", "dry_run": "false", "lite": "false", "actor": "maint1"},
+        )
+
+        outputs.clear()
+        rc_lite = pr_land.run_gate(
+            "frontierwork/frontierwork",
+            "workflow_dispatch",
+            {"inputs": {"pr_number": "18", "dry_run": "true", "lite": "true"}},
+            "test-gh-token",
+            github_actor="maint1",
+            api_fn=fake_api,
+            write_output_fn=outputs.update,
+        )
+        self.assertEqual(rc_lite, 0)
+        self.assertEqual(
+            outputs,
+            {"should_run": "true", "pr_number": "18", "dry_run": "true", "lite": "true", "actor": "maint1"},
+        )
 
     def _make_land_harness(
         self,
@@ -2085,7 +2117,7 @@ class StrictProposalParsingTest(unittest.TestCase):
     def test_crlf_fenced_blocks_ignored_for_proposals_and_slash_commands(self):
         crlf_proposal = "Notes\r\n```md\r\nProposal: #5\r\n```\r\n"
         self.assertEqual(pr_overview.extract_proposal_issue_numbers(crlf_proposal, repo="frontierwork/frontierwork"), [])
-        self.assertEqual(pr_land.parse_land_command("Example:\r\n```bash\r\n/land\r\n```\r\n"), (False, False, ""))
+        self.assertEqual(pr_land.parse_land_command("Example:\r\n```bash\r\n/land\r\n```\r\n"), (False, False, False, ""))
         self.assertEqual(pr_confirm.parse_confirm_command("Example:\r\n```\r\n/confirm\r\n```\r\n"), (False, "", ""))
         self.assertEqual(
             common.parse_slash_command("Example:\r\n```sh\r\n/approve\r\n```\r\n", ("/approve",)),
@@ -2344,6 +2376,658 @@ class SiblingReadmissionLandTest(unittest.TestCase):
         self.assertTrue(sib_row["is_sibling"])
         self.assertFalse(new_row["is_sibling"])
         self.assertEqual(seen_revs, ["ingolstadt-gtfs-peak@main", "slime-cua-rl@refs/pr/14"])
+
+
+class LiteLandingAndHfSyncTest(unittest.TestCase):
+    def test_land_lite_dry_run_full_sequence_and_guards(self):
+        helper = PrLandWorkflowTest()
+        h = helper._make_land_harness()
+        seen_splits: list[object] = []
+        seen_push: list[dict] = []
+
+        def fake_pub(root, tok, splits=None):
+            seen_splits.append(splits)
+            return h["publish_meta_fn"](root, tok)
+
+        def fake_push(**kwargs):
+            seen_push.append(dict(kwargs))
+            return h["push_admitted_fn"](**kwargs)
+
+        rc_dry = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=True,
+            lite=True,
+            hf_write_token="test-hf-write-token",
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            api_fn=h["api_fn"],
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=fake_pub,
+            push_admitted_fn=fake_push,
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_dry, 0)
+        self.assertEqual(seen_splits, [])
+        self.assertEqual(seen_push, [])
+        self.assertIn("/land --lite --dry-run` Preflight Passed", h["state"]["comments"][0])
+        self.assertIn("Move `tasks/demo-task/` -> `lite/demo-task/`", h["state"]["comments"][0])
+        self.assertIn("--split demo-task=lite", h["state"]["comments"][0])
+
+        h["state"]["comments"].clear()
+        rc_live = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=False,
+            lite=True,
+            hf_write_token="test-hf-write-token",
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            api_fn=h["api_fn"],
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=fake_pub,
+            push_admitted_fn=fake_push,
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_live, 0)
+        self.assertEqual(seen_splits, [{"demo-task": "lite"}])
+        self.assertEqual(seen_push[0]["source_root"], "tasks")
+        self.assertEqual(seen_push[0]["target_release"], "lite")
+        self.assertIn("Landed to Lite (0 pts)", h["state"]["comments"][0])
+        self.assertIn("Merged to Lite", h["state"]["discord_posts"][0][1]["title"])
+        fields = {f["name"]: f["value"] for f in h["state"]["discord_posts"][0][1]["fields"]}
+        self.assertIn("lite/demo-task", fields["Task"])
+        self.assertIn("Lite (0 pts)", fields["Status"])
+
+        h_tool = helper._make_land_harness(pr_kind="tooling/ci", has_data=False, confirm_sha=None)
+        rc_tool = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=True,
+            lite=True,
+            api_fn=h_tool["api_fn"],
+            hf_opener=h_tool["hf_opener"],
+            existing_tasks_fn=h_tool["existing_tasks_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_tool, 1)
+        self.assertIn("only valid on a `new task` PR", h_tool["state"]["comments"][0])
+
+        bonus_toml = (
+            SAMPLE_TASK_TOML
+            + '\n[metadata.credits]\ntrack = "track-a"\nauthors = ["Jeffjeno"]\n'
+            + '\n[metadata.credits.bonus]\npoints = 2.0\nreason = "Hard"\napproved_by = "Jeffjeno"\n'
+        )
+        h_bonus = helper._make_land_harness()
+        orig_api = h_bonus["api_fn"]
+
+        def bonus_api(path, token, method="GET", body=None):
+            if method == "GET" and "contents/tasks/demo-task/task.toml" in path:
+                return 200, _b64(bonus_toml)
+            return orig_api(path, token, method=method, body=body)
+
+        rc_bonus = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "test-gh-token",
+            dry_run=False,
+            lite=True,
+            hf_write_token="test-hf-write-token",
+            api_fn=bonus_api,
+            hf_opener=h_bonus["hf_opener"],
+            existing_tasks_fn=h_bonus["existing_tasks_fn"],
+            publish_meta_fn=fake_pub,
+            push_admitted_fn=fake_push,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc_bonus, 1)
+        self.assertIn("cannot declare `[metadata.credits.bonus]`", h_bonus["state"]["comments"][0])
+        self.assertEqual(h_bonus["state"]["events"], [])
+
+        fallback = pr_land.render_fork_fallback_comment(
+            pr_number=18,
+            task_id="demo-task",
+            head_ref="feat/demo",
+            hf_completed=True,
+            reason="fork push blocked",
+            source_root="tasks",
+            target_release="lite",
+        )
+        self.assertIn("git mv tasks/demo-task lite/demo-task", fallback)
+        self.assertIn("/land --lite", fallback)
+
+    def test_land_gate_supports_lite_release_and_checks_cross_root_moves(self):
+        lg = LandGateTest()
+        lite_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"lite"')
+        admitted_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"admitted"')
+        lite_files = [
+            {"filename": "lite/demo-task/task.toml", "status": "added"},
+            {"filename": "lite/demo-task/data.json", "status": "added"},
+        ]
+
+        res_ok = lg._run_land_gate(
+            files=lite_files,
+            file_contents={
+                "lite/demo-task/task.toml": (200, _b64(lite_toml)),
+                "lite/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=lambda req, timeout=20: _FakeResp(SAMPLE_MANIFEST),
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["task_paths"], ["lite/demo-task"])
+
+        res_wrong_rel = lg._run_land_gate(
+            files=lite_files,
+            file_contents={
+                "lite/demo-task/task.toml": (200, _b64(admitted_toml)),
+                "lite/demo-task/data.json": (200, _b64(json.dumps(SAMPLE_DATA_JSON))),
+            },
+            hf_opener=lambda req, timeout=20: _FakeResp(SAMPLE_MANIFEST),
+        )
+        self.assertFalse(res_wrong_rel["ok"])
+        self.assertIn('expected `"lite"`', res_wrong_rel["results"][0]["release_msg"])
+
+        promote_files = [
+            {"filename": "lite/demo-task/task.toml", "status": "removed"},
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+        ]
+
+        def fake_api_promote(path, token, method="GET", body=None):
+            if "/pulls/25/files" in path:
+                return 200, promote_files
+            if f"contents/tasks/demo-task/task.toml?ref={SHA_1}" in path:
+                return 200, _b64(SAMPLE_TASK_TOML)
+            return 404, {"message": "Not Found"}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            p = base / "lite" / "demo-task" / "task.toml"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("", encoding="utf-8")
+            res_promote_cand = land_gate.run_gate(
+                repo="frontierwork/frontierwork",
+                pr_number=25,
+                head_sha=SHA_1,
+                token="test-gh-token",
+                base_root=base,
+                api_fn=fake_api_promote,
+            )
+        self.assertFalse(res_promote_cand["ok"])
+        self.assertEqual(res_promote_cand["pr_kind"], "task fix")
+        self.assertIn('expected `"admitted"`', res_promote_cand["results"][0]["release_msg"])
+
+    def test_hf_sync_readme_renders_core_and_lite_splits(self):
+        sync_spec = importlib.util.spec_from_file_location("fw_sync_data", REPO_ROOT / "skills" / "sync-data" / "sync.py")
+        assert sync_spec and sync_spec.loader
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+
+        manifests = {
+            "core-task": SAMPLE_MANIFEST,
+            "lite-task": SAMPLE_MANIFEST,
+        }
+        splits = {"core-task": "Core"}
+        splits.update(sync_mod.parse_split_overrides(["lite-task=lite"]))
+        readme = sync_mod.render_dataset_readme("frontierwork/frontierwork-data", manifests, splits=splits)
+        self.assertIn("| Task ID | Split | Parts |", readme)
+        self.assertIn("| `core-task` | Core |", readme)
+        self.assertIn("| `lite-task` | Lite |", readme)
+        self.assertIn("-p lite", readme)
+        self.assertIn("restore lite --runtime-only", readme)
+
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "pr-land.yml").read_text(encoding="utf-8")
+        self.assertIn("LAND_LITE: ${{ needs.gate.outputs.lite }}", wf_text)
+        self.assertIn("lite: ${{ steps.check.outputs.lite }}", wf_text)
+
+    def test_move_to_lite_preserves_admission_hash_and_syncs_zero_point_credits(self):
+        import shutil
+        from frontierwork import credits as fw_credits, image as fw_image, record as fw_record, spec as fw_spec, sync as fw_sync
+
+        with tempfile.TemporaryDirectory(prefix="fw-land-lite-move-") as tmp:
+            clone = Path(tmp) / "repo"
+            shutil.copytree(fw_spec.IMAGE_DIR, clone / "images" / "linux", ignore=shutil.ignore_patterns(*fw_spec.IGNORED_NAMES))
+            (clone / fw_credits.REGISTRY).write_text(
+                (REPO_ROOT / fw_credits.REGISTRY).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (clone / "README.md").write_text(
+                f"# Demo\n\n{fw_credits.README_START}\nold\n{fw_credits.README_END}\n",
+                encoding="utf-8",
+            )
+            example = REPO_ROOT / "examples" / "vibclean-hum"
+            src_dir = clone / "tasks" / example.name
+            shutil.copytree(example, src_dir, ignore=shutil.ignore_patterns(*fw_spec.IGNORED_NAMES))
+            toml_path = src_dir / "task.toml"
+            toml_text = toml_path.read_text(encoding="utf-8").replace('release = "format-example"', 'release = "candidate"', 1)
+            toml_text += '\n[metadata.credits]\ntrack = "track-a"\npr = 77\nauthors = ["1105623876"]\nreviewers = ["Dcx-swjtu"]\n'
+            toml_path.write_text(toml_text, encoding="utf-8")
+            fw_sync.sync(src_dir)
+            adm_path = src_dir / "admission.json"
+            if adm_path.is_file():
+                adm = json.loads(adm_path.read_text(encoding="utf-8"))
+                adm["image"] = fw_image.for_task(src_dir)
+                adm["content_sha256"] = fw_record.content_hash(src_dir)
+                adm_path.write_text(json.dumps(adm, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+            dst_dir = clone / "lite" / example.name
+            dst_dir.parent.mkdir(parents=True, exist_ok=True)
+            src_dir.rename(dst_dir)
+            lite_toml, changed = pr_land.flip_release((dst_dir / "task.toml").read_text(encoding="utf-8"), target_release="lite")
+            self.assertTrue(changed)
+            (dst_dir / "task.toml").write_text(lite_toml, encoding="utf-8")
+
+            ok, err = pr_land.validate_modified_task(REPO_ROOT, dst_dir, target_release="lite")
+            self.assertTrue(ok, err)
+            changed_docs = fw_sync.sync_contributor_docs(clone)
+            self.assertEqual(changed_docs, [fw_credits.DOC, fw_credits.README_DOC])
+            contrib_md = (clone / fw_credits.DOC).read_text(encoding="utf-8")
+            self.assertIn("## Lite Tasks (0 pts · Acknowledgements)", contrib_md)
+            self.assertIn("[vibclean-hum](lite/vibclean-hum/)", contrib_md)
+            self.assertIn("Lite task: vibclean-hum (0 pts)", contrib_md)
+            readme_md = (clone / "README.md").read_text(encoding="utf-8")
+            self.assertIn("**Acknowledgements:** Yiwei Weng", readme_md)
+            self.assertNotIn(">Contributors<", readme_md)
+
+
+class HardeningWorkflowAndCleanupTest(unittest.TestCase):
+    def test_review_labels_workflow_drops_pull_request_target_and_supports_dispatch(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "review-labels.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request_target", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
+        self.assertIn("pr_number:", wf_text)
+        self.assertIn("github.event_name == 'workflow_dispatch'", wf_text)
+
+    def test_workflow_run_invalidates_stale_provider_and_ready_labels_by_sha(self):
+        labels = ["new task", "waiting on provider"]
+        comments: list[dict] = [
+            {
+                "id": 501,
+                "user": {"login": "github-actions[bot]"},
+                "body": common.format_signoff_marker(SHA_1, "reviewer1"),
+            }
+        ]
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/issues/18"):
+                return 200, {"labels": [{"name": n} for n in labels]}
+            if method == "DELETE" and "/issues/18/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if name in labels:
+                    labels.remove(name)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/18/labels"):
+                for lbl in body["labels"]:
+                    if lbl not in labels:
+                        labels.append(lbl)
+                return 200, {}
+            if method == "GET" and path.endswith("/issues/18/comments?per_page=100"):
+                return 200, list(comments)
+            return 200, {}
+
+        files_fn = lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_1}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_1},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on provider"])
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_2}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_2},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on reviewer"])
+
+        labels[:] = ["new task", "ready"]
+        comments.append(
+            {
+                "id": 502,
+                "user": {"login": "github-actions[bot]"},
+                "body": common.format_confirm_marker(SHA_2, "provider1", ""),
+            }
+        )
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"conclusion": "success", "head_sha": SHA_2}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            resolve_prs_fn=lambda r, wf, t: [
+                {
+                    "number": 18,
+                    "state": "open",
+                    "draft": False,
+                    "head": {"sha": SHA_2},
+                    "labels": [{"name": n} for n in labels],
+                }
+            ],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "ready"])
+
+    def test_workflow_dispatch_reconciles_approved_and_changes_requested_fork_pr(self):
+        labels = ["new task", "waiting on reviewer"]
+        comments: list[dict] = []
+        reviews = [{"user": {"login": "reviewer1"}, "state": "APPROVED"}]
+        discord_posts: list[tuple[str, str, dict]] = []
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/pulls/49"):
+                return 200, {
+                    "number": 49,
+                    "state": "open",
+                    "draft": False,
+                    "title": "Add demo-task",
+                    "html_url": "https://github.com/frontierwork/frontierwork/pull/49",
+                    "user": {"login": "fork-author"},
+                    "head": {"sha": SHA_1},
+                    "body": "Proposal: #4\nPaired HF PR: `refs/pr/25`\n",
+                }
+            if method == "GET" and path.endswith("/issues/49"):
+                return 200, {"labels": [{"name": n} for n in labels]}
+            if method == "DELETE" and "/issues/49/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if name in labels:
+                    labels.remove(name)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/49/labels"):
+                for lbl in body["labels"]:
+                    if lbl not in labels:
+                        labels.append(lbl)
+                return 200, {}
+            if method == "GET" and path.endswith("/pulls/49/reviews?per_page=100"):
+                return 200, list(reviews)
+            if method == "GET" and path.endswith("/issues/49/comments?per_page=100"):
+                return 200, list(comments)
+            if method == "POST" and path.endswith("/issues/49/comments"):
+                item = {"id": 801, "user": {"login": "github-actions[bot]"}, "body": body["body"]}
+                comments.append(item)
+                return 201, item
+            if method == "GET" and path.endswith("/issues/4"):
+                return 200, {
+                    "number": 4,
+                    "user": {"login": "fork-author"},
+                    "body": "",
+                    "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}],
+                }
+            if method == "GET" and path.endswith("/issues/4/comments?per_page=100"):
+                return 200, [
+                    {
+                        "id": 99,
+                        "body": "<!-- frontierwork-proposal-review -->\n<!-- frontierwork-discord:msg=888001:thread=888001 -->",
+                    }
+                ]
+            return 200, {}
+
+        files_fn = lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_dispatch",
+            {"inputs": {"pr_number": "49"}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            is_maintainer_fn=lambda r, u, t: u == "reviewer1",
+            existing_tasks_fn=set,
+            discord_webhook="https://discord.test/api/webhooks/1/tok",
+            discord_post_fn=lambda wh, *, thread_id, embed, opener=None: discord_posts.append((wh, thread_id, embed)) or {},
+        )
+        self.assertEqual(labels, ["new task", "waiting on provider"])
+        self.assertEqual(len(comments), 1)
+        self.assertIn(f"frontierwork-provider-signoff:sha={SHA_1}:reviewer=reviewer1", comments[0]["body"])
+        self.assertEqual(len(discord_posts), 1)
+
+        reviews.append({"user": {"login": "reviewer2"}, "state": "CHANGES_REQUESTED"})
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_dispatch",
+            {"inputs": {"pr_number": "49"}},
+            "test-gh-token",
+            api_fn=fake_api,
+            list_files_fn=files_fn,
+            is_maintainer_fn=lambda r, u, t: u in ("reviewer1", "reviewer2"),
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on author"])
+
+    def test_close_superseded_hf_prs_scopes_strictly_to_task_prefix(self):
+        status_calls: list[tuple[str, dict]] = []
+        comment_calls: list[tuple[str, dict]] = []
+
+        class _TextResp:
+            def __init__(self, text: str, status: int = 200):
+                self._body = text.encode("utf-8")
+                self.status = status
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_hf_open(req, timeout=30):
+            url = req.full_url
+            if "/discussions?status=open&p=0" in url:
+                return _FakeResp(
+                    {
+                        "discussions": [
+                            {"num": 8, "isPullRequest": True, "status": "open"},
+                            {"num": 13, "isPullRequest": True, "status": "open"},
+                            {"num": 19, "isPullRequest": True, "status": "open"},
+                            {"num": 20, "isPullRequest": True, "status": "open"},
+                        ]
+                    }
+                )
+            if url.endswith("/discussions/8"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head8", "parents": ["base8"]}}]})
+            if url.endswith("/discussions/19"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head19", "parents": ["base19"]}}]})
+            if url.endswith("/discussions/20"):
+                return _FakeResp({"events": [{"type": "commit", "data": {"oid": "head20", "parents": ["base20"]}}]})
+            if "/compare/base8..head8?raw=true" in url:
+                return _TextResp("A\tdemo-task/manifest.json\nA\tdemo-task/runtime.tar.zst\n")
+            if "/compare/base19..head19?raw=true" in url:
+                return _TextResp("A\tdemo-task/manifest.json\nA\tother-task/manifest.json\n")
+            if "/compare/base20..head20?raw=true" in url:
+                return _TextResp("A\tother-task/manifest.json\n")
+            if req.get_method() == "POST" and url.endswith("/comment"):
+                comment_calls.append((url, json.loads(req.data.decode("utf-8"))))
+                return _FakeResp({"ok": True}, status=201)
+            if req.get_method() == "POST" and url.endswith("/status"):
+                status_calls.append((url, json.loads(req.data.decode("utf-8"))))
+                return _FakeResp({"ok": True}, status=200)
+            raise _http_err(url, 404)
+
+        closed = pr_land.close_superseded_hf_prs(
+            "frontierwork/frontierwork-data",
+            "demo-task",
+            13,
+            "test-hf-write-token",
+            pr_number=18,
+            opener=fake_hf_open,
+        )
+        self.assertEqual(closed, [8])
+        self.assertEqual(len(status_calls), 1)
+        self.assertTrue(status_calls[0][0].endswith("/discussions/8/status"))
+        self.assertEqual(status_calls[0][1], {"status": "closed"})
+        self.assertEqual(len(comment_calls), 1)
+        self.assertIn("GitHub PR #18", comment_calls[0][1]["comment"])
+
+    def test_execute_land_clears_ready_label_closes_proposal_and_superseded_hf_prs(self):
+        helper = PrLandWorkflowTest()
+        h = helper._make_land_harness()
+        orig_api = h["api_fn"]
+        pr_labels = ["new task", "ready"]
+        prop_patches: list[tuple[str, dict, str]] = []
+        prop_comments: list[tuple[str, str]] = []
+        deleted_labels: list[tuple[str, str]] = []
+
+        def tracking_api(path, tok, method="GET", body=None):
+            if method == "GET" and path.endswith("/issues/18"):
+                return 200, {"labels": [{"name": n} for n in pr_labels]}
+            if method == "DELETE" and "/issues/18/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                deleted_labels.append((name, tok))
+                if name in pr_labels:
+                    pr_labels.remove(name)
+                return 200, {}
+            if method == "PATCH" and path.endswith("/issues/4"):
+                prop_patches.append((path, dict(body), tok))
+                return 200, {"number": 4, "state": "closed"}
+            if method == "POST" and path.endswith("/issues/4/comments"):
+                prop_comments.append((body["body"], tok))
+                return 201, {"id": 1001}
+            return orig_api(path, tok, method=method, body=body)
+
+        rc = pr_land.execute_land(
+            "frontierwork/frontierwork",
+            18,
+            "maint1",
+            "land-tok-val",
+            checks_token="checks-tok-val",
+            dry_run=False,
+            hf_write_token="test-hf-write-token",
+            api_fn=tracking_api,
+            hf_opener=h["hf_opener"],
+            existing_tasks_fn=h["existing_tasks_fn"],
+            publish_meta_fn=h["publish_meta_fn"],
+            push_admitted_fn=h["push_admitted_fn"],
+            close_superseded_hf_fn=lambda *a, **kw: [8],
+            discord_post_fn=h["discord_post_fn"],
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(pr_labels, ["new task"])
+        self.assertEqual(deleted_labels, [("ready", "checks-tok-val")])
+        self.assertEqual(len(prop_patches), 1)
+        self.assertEqual(prop_patches[0][1], {"state": "closed", "state_reason": "completed"})
+        self.assertEqual(prop_patches[0][2], "checks-tok-val")
+        self.assertEqual(len(prop_comments), 1)
+        self.assertIn(common.CANARY_GUID, prop_comments[0][0])
+        self.assertIn("PR #18", prop_comments[0][0])
+        self.assertIn("Closed superseded HF PR(s) for `demo-task`: `refs/pr/8`.", h["state"]["comments"][0])
+        self.assertIn("Closed linked Proposal Issue #4.", h["state"]["comments"][0])
+
+    def test_wait_for_required_checks_retries_fork_422_and_auto_approves_action_required(self):
+        clock = [0.0]
+        check_calls = [0]
+        approve_calls: list[tuple[str, str]] = []
+
+        def fake_time():
+            return clock[0]
+
+        def fake_sleep(dt):
+            clock[0] += dt
+
+        def fake_api(path, tok, method="GET", body=None):
+            if "/check-runs" in path:
+                check_calls[0] += 1
+                if check_calls[0] == 1:
+                    return 422, {"message": f"No commit found for SHA: {SHA_2}"}
+                if check_calls[0] == 2:
+                    return 200, {
+                        "check_runs": [
+                            {"id": 10, "name": "check", "status": "completed", "conclusion": "action_required"},
+                            {"id": 11, "name": "proposal-gate", "status": "completed", "conclusion": "action_required"},
+                            {"id": 12, "name": "land-gate", "status": "completed", "conclusion": "action_required"},
+                        ]
+                    }
+                return 200, {
+                    "check_runs": [
+                        {"id": 10, "name": "check", "status": "completed", "conclusion": "success"},
+                        {"id": 11, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
+                        {"id": 12, "name": "land-gate", "status": "completed", "conclusion": "success"},
+                    ]
+                }
+            if "/actions/runs?head_sha=" in path:
+                return 200, {
+                    "workflow_runs": [
+                        {"id": 901, "event": "pull_request", "status": "completed", "conclusion": "action_required"},
+                        {"id": 902, "event": "pull_request", "status": "completed", "conclusion": "action_required"},
+                        {"id": 903, "event": "pull_request_review", "status": "completed", "conclusion": "action_required"},
+                    ]
+                }
+            if method == "POST" and "/actions/runs/" in path and path.endswith("/approve"):
+                approve_calls.append((path, tok))
+                return 201, {}
+            return 200, {}
+
+        ok, msg = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_2,
+            "checks-tok",
+            approve_token="land-tok",
+            api_fn=fake_api,
+            sleep_fn=fake_sleep,
+            time_fn=fake_time,
+            timeout_s=300.0,
+            poll_interval_s=10.0,
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(check_calls[0], 3)
+        self.assertEqual(
+            approve_calls,
+            [
+                ("repos/frontierwork/frontierwork/actions/runs/901/approve", "land-tok"),
+                ("repos/frontierwork/frontierwork/actions/runs/902/approve", "land-tok"),
+            ],
+        )
+
+        clock[0] = 0.0
+        ok_bad, msg_bad = pr_land.wait_for_required_checks(
+            "frontierwork/frontierwork",
+            SHA_2,
+            "checks-tok",
+            api_fn=lambda p, t, **kw: (422, {"message": "No commit found"}),
+            sleep_fn=fake_sleep,
+            time_fn=fake_time,
+            timeout_s=300.0,
+            poll_interval_s=20.0,
+            fork_sync_grace_s=40.0,
+        )
+        self.assertFalse(ok_bad)
+        self.assertIn("api_error_422", msg_bad)
 
 
 if __name__ == "__main__":

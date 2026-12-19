@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Silently clamps VLMWrapper max_tokens to 2048, mutating wire sampling parameters."
+fails = ["sampling-and-cli-preserved"]
