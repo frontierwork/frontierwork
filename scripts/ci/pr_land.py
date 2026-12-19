@@ -1288,11 +1288,56 @@ def rerun_land_gate_workflow(
     return True, run_id, f"Re-triggered `Land Gate` workflow run `{run_id}` on `{head_sha[:7]}`."
 
 
+def approve_fork_workflow_runs(
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    fallback_token: str = "",
+    api_fn=gh_api,
+    approved_ids: set[int] | None = None,
+) -> list[int]:
+    if not head_sha or not token:
+        return []
+    seen = approved_ids or set()
+    code, payload = api_fn(
+        f"repos/{repo}/actions/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=30",
+        token,
+    )
+    if (code != 200 or not isinstance(payload, dict)) and fallback_token and fallback_token != token:
+        code, payload = api_fn(
+            f"repos/{repo}/actions/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=30",
+            fallback_token,
+        )
+    if code != 200 or not isinstance(payload, dict):
+        return []
+    approved: list[int] = []
+    for run in payload.get("workflow_runs") or []:
+        if not isinstance(run, dict):
+            continue
+        if str(run.get("event") or "").lower() != "pull_request":
+            continue
+        status = str(run.get("status") or "").lower()
+        conclusion = str(run.get("conclusion") or "").lower()
+        if status != "action_required" and conclusion != "action_required":
+            continue
+        run_id = int(run.get("id") or 0)
+        if run_id <= 0 or run_id in seen:
+            continue
+        rc, _ = api_fn(f"repos/{repo}/actions/runs/{run_id}/approve", token, method="POST")
+        if not (200 <= rc < 300) and fallback_token and fallback_token != token:
+            rc, _ = api_fn(f"repos/{repo}/actions/runs/{run_id}/approve", fallback_token, method="POST")
+        if 200 <= rc < 300:
+            approved.append(run_id)
+    return approved
+
+
 def wait_for_required_checks(
     repo: str,
     head_sha: str,
     token: str,
     *,
+    approve_token: str = "",
     api_fn=gh_api,
     sleep_fn=time.sleep,
     time_fn=time.monotonic,
@@ -1303,10 +1348,12 @@ def wait_for_required_checks(
     required: tuple[tuple[str, tuple[str, ...]], ...] = LAND_REQUIRED_CHECKS,
     ignore_failed_run_ids: set[int] | frozenset[int] | None = None,
     rerun_grace_s: float = 60.0,
+    fork_sync_grace_s: float = 60.0,
 ) -> tuple[bool, str]:
     deadline = time_fn() + timeout_s
     start = time_fn()
     check_names = ", ".join(f"`{label}`" for label, _ in required)
+    approved_fork_runs: set[int] = set()
     while True:
         now = time_fn()
         active_ignore = ignore_failed_run_ids if (ignore_failed_run_ids and (now - start) < rerun_grace_s) else None
@@ -1320,6 +1367,37 @@ def wait_for_required_checks(
         )
         if res["ok"]:
             return True, f"All required checks ({check_names}) passed on `{head_sha[:7]}`."
+        if res.get("api_error") == 422 and (now - start) < fork_sync_grace_s and now < deadline:
+            sleep_fn(poll_interval_s)
+            continue
+        only_action_required = (
+            res["any_failed"]
+            and not res.get("api_error")
+            and all(
+                v["ok"] or v["status"] in ("pending", "missing", "action_required")
+                for v in res["checks"].values()
+            )
+            and any(v["status"] == "action_required" for v in res["checks"].values())
+        )
+        if (res["total_runs"] == 0 or only_action_required) and (now - start) < fork_sync_grace_s:
+            primary_approve = (approve_token or "").strip() or token
+            fallback_approve = token if primary_approve != token else ""
+            newly_approved = approve_fork_workflow_runs(
+                repo,
+                head_sha,
+                primary_approve,
+                fallback_token=fallback_approve,
+                api_fn=api_fn,
+                approved_ids=approved_fork_runs,
+            )
+            if newly_approved:
+                approved_fork_runs.update(newly_approved)
+                if now < deadline:
+                    sleep_fn(poll_interval_s)
+                    continue
+        if only_action_required and approved_fork_runs and (now - start) < rerun_grace_s and now < deadline:
+            sleep_fn(poll_interval_s)
+            continue
         if res["any_failed"]:
             failed = ", ".join(f"`{k}`={v['status']}" for k, v in res["checks"].items() if not v["ok"])
             return False, f"Required check(s) failed on `{head_sha[:7]}`: {failed}."
@@ -1592,6 +1670,7 @@ def execute_land(
             repo,
             merge_sha,
             eff_checks_token,
+            approve_token=token,
             api_fn=api_fn,
             sleep_fn=sleep_fn,
             time_fn=time_fn,
