@@ -3,7 +3,7 @@
 # FrontierWork 0.1 Contributors & Credits
 
 - **Data Freeze**: 2027-01-31
-- **Scope**: 5 admitted tasks
+- **Scope**: 5 admitted tasks, 1 lite task (0 pts)
 - **Scoring Rules**: Track A `+10` (conserved across co-authors), Track B `+6` expert + `+4` engineering pair (conserved 6+4=10), PR deep review `+2` per reviewer (independent per reviewer; requires ≥ 1 merged task; capped at 16 pts), Maintainer bonus `+2` to `+4`, Lite tasks (`lite/`) `0` pts (Acknowledgements only)
 - **Authorship Tiers**: Project Leadership (unscored, listed separately), Core Contributors (≥ 40 pts), Contributors (≥ 12 pts), Acknowledgements (< 12 pts or voluntary opt-out). Within each contributor tier, members are ordered by descending total points.
 - **Source of Truth**: `contributors.toml` and `[metadata.credits]` in each admitted task's `task.toml`. Refresh with `python3 -m frontierwork sync` or export CSV/JSON/LaTeX with `python3 -m frontierwork credits`.
@@ -42,3 +42,9 @@ _None yet._
 | [lighthermes-memory-refactor](tasks/lighthermes-memory-refactor/) | Track B | [#18](https://github.com/frontierwork/frontierwork/pull/18) | Yiwei Weng (@1105623876) (provider +6), Zhizhou Wang (@Jeffjeno) (packager +4) | Chenxu Du (@Dcx-swjtu) (+2) | — |
 | [multienv-replay-reliability](tasks/multienv-replay-reliability/) | Track A | [#49](https://github.com/frontierwork/frontierwork/pull/49) | Xuanwei Shi (@sxw1174) (author +10) | — | — |
 | [slime-cua-rl](tasks/slime-cua-rl/) | Track A | [#7](https://github.com/frontierwork/frontierwork/pull/7) | Zhizhou Wang (@Jeffjeno) (author +10) | Chenxu Du (@Dcx-swjtu) (+2) | — |
+
+## Lite Tasks (0 pts · Acknowledgements)
+
+| Task | Track | PR | Contributors (0 pts) | Reviewers (0 pts) |
+|---|---|---:|---|---|
+| [openingdesign-bonsai-aperture-framing](lite/openingdesign-bonsai-aperture-framing/) | Track A | [#41](https://github.com/frontierwork/frontierwork/pull/41) | Chenxu Du (@Dcx-swjtu) (author) | — |

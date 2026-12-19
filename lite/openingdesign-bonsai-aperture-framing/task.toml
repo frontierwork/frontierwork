@@ -14,7 +14,7 @@ difficulty = "days"
 toolchain = "Blender 4.2.5 LTS, Bonsai 0.8.5, IfcOpenShell 0.8.4"
 interface = "desktop"
 workdir = "projects/milwaukee-framing"
-release = "candidate"
+release = "lite"
 packages = ["blender-bonsai-4.2.5"]
 
 [metadata.credits]
