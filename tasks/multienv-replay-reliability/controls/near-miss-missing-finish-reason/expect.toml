@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Treats a usage trailer as proof of completion even when no choice has a finish reason."
+fails = ["strict-stream-validation"]
