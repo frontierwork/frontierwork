@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Models three individual sistered 2x8 IfcBeam plies and four explicit 2x6 IfcColumn jack studs flanking each aperture instead of composite beam types."
+fails = []
