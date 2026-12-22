@@ -48,6 +48,7 @@ def build_embed_payload(
     track: str,
     domain: str,
     summary: str,
+    frontier_potential: str = "",
     author_fit: str = "",
     coi: str = "",
     assigned_reviewers: list[str] | None = None,
@@ -65,6 +66,8 @@ def build_embed_payload(
         {"name": "Domain", "value": _truncate(domain or "Unclassified", 1024), "inline": True},
         {"name": "Review Signal", "value": f"{emoji} **{decision}**", "inline": True},
     ]
+    if frontier_potential:
+        fields.append({"name": "Frontier Potential", "value": _truncate(frontier_potential, 1024), "inline": True})
     if author_fit:
         fields.append({"name": "Author–Task Fit (Advisory)", "value": _truncate(author_fit, 1024), "inline": True})
     if coi:
@@ -145,6 +148,7 @@ def send_or_update(
     track: str,
     domain: str,
     summary: str,
+    frontier_potential: str = "",
     author_fit: str = "",
     coi: str = "",
     assigned_reviewers: list[str] | None = None,
@@ -167,6 +171,7 @@ def send_or_update(
             track=track,
             domain=domain,
             summary=summary,
+            frontier_potential=frontier_potential,
             author_fit=author_fit,
             coi=coi,
             assigned_reviewers=assigned_reviewers,
@@ -201,6 +206,7 @@ def send_or_update(
         track=track,
         domain=domain,
         summary=summary,
+        frontier_potential=frontier_potential,
         author_fit=author_fit,
         coi=coi,
         assigned_reviewers=assigned_reviewers,

@@ -125,6 +125,8 @@ def _run_screen(
             effort=effort,
         )
         highlights = (result.get("clarifications") or [])[:3] or (result.get("engineering_risks") or [])[:3]
+        pot_info = result.get("frontier_potential") or {}
+        pot_label = rubric_review.FRONTIER_POTENTIAL_BADGES.get(pot_info.get("rating", "uncertain"), "⚪ **Uncertain**")
         fit_info = result.get("author_fit") or {}
         fit_label = rubric_review.AUTHOR_FIT_BADGES.get(fit_info.get("rating", "unknown"), "⚪ **Unknown**")
         coi_info = result.get("coi") or {}
@@ -134,6 +136,7 @@ def _run_screen(
             "track": result["track"],
             "domain": result["domain"],
             "summary": result["summary"][:600],
+            "frontier_potential": pot_label,
             "author_fit": fit_label,
             "coi": coi_label,
             "highlights": [h[:240] for h in highlights],
@@ -147,6 +150,7 @@ def _run_screen(
             track=result["track"],
             domain=result["domain"],
             summary=result["summary"],
+            frontier_potential=pot_label,
             author_fit=fit_label,
             coi=coi_label,
             assigned_reviewers=current_assignees,
@@ -224,6 +228,7 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
         track=track,
         domain=saved.get("domain") or _extract_domain_from_body(body) or "Approved Proposal",
         summary=f"Approved by @{actor}" + (f" · paired with {assignee}" if assignee else ""),
+        frontier_potential=saved.get("frontier_potential", ""),
         author_fit=saved.get("author_fit", ""),
         coi=saved.get("coi", ""),
         assigned_reviewers=current_assignees,
@@ -263,6 +268,7 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
         track=track,
         domain=saved.get("domain") or _extract_domain_from_body(body) or "Closed Proposal",
         summary=reason or f"Declined by @{actor}.",
+        frontier_potential=saved.get("frontier_potential", ""),
         author_fit=saved.get("author_fit", ""),
         coi=saved.get("coi", ""),
         assigned_reviewers=current_assignees,
@@ -332,6 +338,7 @@ def _handle_assign(repo: str, issue: dict, tokens: list[str], actor: str, token:
             track=saved.get("track") or track,
             domain=domain,
             summary=saved.get("summary") or f"Assigned to {assigned_text} for Stage 1 proposal review.",
+            frontier_potential=saved.get("frontier_potential", ""),
             author_fit=saved.get("author_fit", ""),
             coi=saved.get("coi", ""),
             assigned_reviewers=result.get("current_assignees") or result["assigned"],
@@ -367,6 +374,7 @@ def _handle_unassign(repo: str, issue: dict, tokens: list[str], actor: str, toke
             track=saved.get("track") or track,
             domain=saved.get("domain") or _extract_domain_from_body(body) or "Unclassified",
             summary=saved.get("summary") or f"Updated proposal reviewer assignment on #{issue_number}.",
+            frontier_potential=saved.get("frontier_potential", ""),
             author_fit=saved.get("author_fit", ""),
             coi=saved.get("coi", ""),
             assigned_reviewers=result.get("current_assignees") or [],
