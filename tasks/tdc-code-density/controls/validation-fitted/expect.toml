@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Merges validation-split events into the calibration histogram before fitting candidate tables."
+fails = ["density-analysis", "data-quality"]

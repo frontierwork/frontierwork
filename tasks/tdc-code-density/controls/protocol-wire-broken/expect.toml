@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Alters the stage10 acquisition command prefix from '!' to '?', breaking the wire protocol."
+fails = ["old-workflows"]

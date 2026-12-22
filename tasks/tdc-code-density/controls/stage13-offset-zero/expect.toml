@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Zeroes the stage13 public pair_analysis CLI FAULT calibration offset."
+fails = ["old-workflows"]

@@ -1,0 +1,4 @@
+kind = "stub"
+base = "none"
+note = "Exits 0 emitting a fixed uniform integer table.json regardless of captured events or acquisition validity."
+fails = ["density-analysis", "data-quality"]
