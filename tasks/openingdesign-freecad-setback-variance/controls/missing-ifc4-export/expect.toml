@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+note = "Updates the FreeCAD model and TechDraw sheets cleanly but omits the updated Residential_V3.ifc export."
+fails = ["ifc4-reexported"]
