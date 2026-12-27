@@ -186,12 +186,11 @@ try:
         reent_mask = idx == -1
         rc = coords[reent_mask]
         rn = normals[reent_mask]
-        step = max(1, len(rc) // 64)
         print(json.dumps({
             "n_total": int(len(coords)),
             "n_reent": int(len(rc)),
-            "rc": rc[::step].astype(float).tolist(),
-            "rn": rn[::step].astype(float).tolist(),
+            "rc": rc.astype(float).tolist(),
+            "rn": rn.astype(float).tolist(),
         }))
     elif mode == "cusp_nonpen":
         pts = np.array(params["atoms"], dtype=np.float32)
