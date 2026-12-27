@@ -39,6 +39,7 @@ DOCUMENTS = (
     "images/README.md",
     "rubrics/task-proposal.md",
     "rubrics/cheat-trial.md",
+    "rubrics/task-hint-template.md",
     "tasks/README.md",
     "lite/README.md",
     "skills/cheat-audit/SKILL.md",

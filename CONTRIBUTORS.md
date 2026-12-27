@@ -2,7 +2,7 @@
 
 # FrontierWork 0.1 Contributors & Credits
 
-- **Data Freeze**: 2027-01-31
+- **Data Freeze**: 2027-02-28
 - **Scope**: 5 admitted tasks, 1 lite task (0 pts)
 - **Scoring Rules**: Track A `+10` (conserved across co-authors), Track B `+6` expert + `+4` engineering pair (conserved 6+4=10), PR deep review `+2` per reviewer (independent per reviewer; requires ≥ 1 merged task; capped at 16 pts), Maintainer bonus `+2` to `+4`, Lite tasks (`lite/`) `0` pts (Acknowledgements only)
 - **Authorship Tiers**: Project Leadership (unscored, listed separately), Core Contributors (≥ 40 pts), Contributors (≥ 12 pts), Acknowledgements (< 12 pts or voluntary opt-out). Within each contributor tier, members are ordered by descending total points.
