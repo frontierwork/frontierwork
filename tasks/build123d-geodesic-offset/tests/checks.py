@@ -262,7 +262,10 @@ def _run_random_geom_probe(ctx, mode: str) -> None:
         env["TMPDIR"] = str(run_dir)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         cfg = json.dumps({"candidate_src": str(ctx.workspace / "src"), "mode": mode, "w": w, "h": h, "d": d})
-        res = ctx.run([launcher, "-I", "-S", "-B", str(worker), cfg], cwd=run_dir, env=env, timeout=60)
+        try:
+            res = ctx.run([launcher, "-I", "-S", "-B", str(worker), cfg], cwd=run_dir, env=env, timeout=60)
+        except OSError as exc:
+            ctx.infra_error(f"infrastructure error launching geom probe ({mode}): {exc}")
         out = (res.stdout + "\n" + res.stderr).strip()
         if any(m in out.lower() for m in INFRA_ERROR_MARKERS):
             ctx.infra_error(f"infrastructure error during geom probe ({mode}): {out[-1000:]}")
@@ -400,8 +403,12 @@ def _stage_and_run_pytest(
         if not report_path.is_file():
             ctx.require(False, f"pytest exited 0 without writing trusted report:\n{out[-1500:]}")
         try:
-            rep = json.loads(report_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            rep_text = report_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            ctx.infra_error(f"infrastructure error reading pytest report ({label}): {exc}")
+        try:
+            rep = json.loads(rep_text)
+        except ValueError as exc:
             ctx.require(False, f"invalid pytest report json ({exc}):\n{out[-1500:]}")
         passed = int(rep.get("passed", 0))
         failed = int(rep.get("failed", 0))
@@ -418,9 +425,7 @@ def _stage_and_run_pytest(
 
 
 def check_pytest_spec(ctx, spec: str):
-    if spec != "check_periodic_seam_wrap.py":
-        _run_random_geom_probe(ctx, "offset_2d_rect")
-    return _stage_and_run_pytest(
+    summary = _stage_and_run_pytest(
         ctx,
         label=spec.replace(".py", ""),
         src_name=spec,
@@ -430,10 +435,12 @@ def check_pytest_spec(ctx, spec: str):
         use_trusted_conftest=False,
         timeout=240,
     )
+    if spec == "check_plane_cylinder.py":
+        _run_random_geom_probe(ctx, "offset_2d_rect")
+    return summary
 
 
 def check_preserve_suites(ctx):
-    _run_random_geom_probe(ctx, "normal_offset_rect")
     _stage_and_run_pytest(
         ctx,
         label="orig-build-generic",
@@ -477,4 +484,5 @@ def check_preserve_suites(ctx):
         use_trusted_conftest=True,
         timeout=180,
     )
+    _run_random_geom_probe(ctx, "normal_offset_rect")
     return "preserved build_generic, face, and uv_write suites passed"
