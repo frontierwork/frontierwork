@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Independent implementation renaming all internal helpers and checking full transitivity tc(x,y) & tc(y,z) => tc(x,z) in place of one-step right closure."

@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Assumes every extended transitive closure is exact without verifying closure under the extended relation, producing unsound models on non-transitive definitions."
+fails = ["model-exactness-and-validation"]
