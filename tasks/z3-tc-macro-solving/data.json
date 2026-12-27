@@ -33,9 +33,9 @@
       "sha256": "d468f2a245de7f70451901a78a60be2ae125303a95d5cce74f9fccf18500cfed"
     },
     "tests/data": {
-      "bytes": 44885,
-      "files": 2,
-      "sha256": "355fce01519ed8b41d53e4d6d2eade4c1a6bd28f09ddbebbf848d06765837beb"
+      "bytes": 694060,
+      "files": 29,
+      "sha256": "9e9aa6a96f2258d6a8b1306096740f9f151408012dd649d3234624ab014ae1a3"
     }
   }
 }
