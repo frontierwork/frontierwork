@@ -73,6 +73,7 @@ ALLOWED_WORKFLOWS = frozenset({
     "pr-rubric-review.yml",
     "pr-confirm.yml",
     "pr-land.yml",
+    "pr-decline.yml",
     "publish-linux-base.yml",
     "canary.yml",
 })
