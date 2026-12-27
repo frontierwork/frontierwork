@@ -1,0 +1,4 @@
+kind = "near-miss"
+base = "reference"
+fails = ["lp-relaxation-dominance"]
+note = "Reference implementation with the conditional {1, a} normalization LP-dominance check disabled."

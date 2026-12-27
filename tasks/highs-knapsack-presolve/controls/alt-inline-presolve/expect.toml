@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+fails = []
+note = "Independent inline knapsack presolve implementation inside HPresolve.cpp without adding HPresolveKnapsack.cpp or new enum entries."

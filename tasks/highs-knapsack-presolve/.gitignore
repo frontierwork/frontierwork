@@ -1,0 +1,9 @@
+/controls/alt-inline-presolve/files/
+/controls/broken-lp-presolve/files/
+/controls/naive-global-gcd/files/
+/controls/no-lp-dominance-guard/files/
+/controls/no-overflow-guard/files/
+/controls/unsafe-capacity-floor/files/
+/environment/workspace/
+/solution/files/
+/tests/data/
