@@ -1,6 +1,6 @@
 schema_version = 1
 project = "FrontierWork 0.1"
-freeze_date = "2027-01-31"
+freeze_date = "2027-02-28"
 
 [rules]
 track_a_points = 10.0
