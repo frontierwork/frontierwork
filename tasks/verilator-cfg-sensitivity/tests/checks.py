@@ -71,12 +71,12 @@ _RAND_PARTIAL_RW_SV = """\
 `timescale 1ns/1ps
 module t;
   reg [31:0] st = 32'h__SEED__;
-  reg [7:0] a = 8'h00;
-  reg [7:0] b = 8'h00;
+  reg [7:0] a = 8'h5a;
+  reg [7:0] b = 8'ha5;
   reg [7:0] y = 8'h00;
   reg [7:0] arr [0:3];
   reg [7:0] u_out = 8'h00;
-  reg sel = 1'b0;
+  reg sel = 1'b1;
   integer cyc;
 
   always @* begin
@@ -92,9 +92,14 @@ module t;
 
   initial begin
     arr[0] = 8'h00;
-    arr[1] = 8'h__K1__;
+    arr[1] = 8'h3c;
     arr[2] = 8'h00;
     arr[3] = 8'h00;
+    a = 8'h33;
+    b = 8'hcc;
+    sel = 1'b0;
+    arr[1] = 8'h77;
+    #1;
     for (cyc = 0; cyc < 16; cyc = cyc + 1) begin
       st = {st[30:0], st[31] ^ st[21] ^ st[1] ^ st[0]};
       a = st[7:0];
@@ -151,8 +156,8 @@ _RAND_CFG_STMT_SV = """\
 `timescale 1ns/1ps
 module t;
   reg [31:0] st = 32'h__SEED__;
-  reg [7:0] x = 8'h00;
-  reg [7:0] m = 8'h00;
+  reg [7:0] x = 8'h5a;
+  reg [7:0] m = 8'ha5;
   reg [7:0] res = 8'h00;
   integer cyc;
   reg [7:0] k;
@@ -170,6 +175,9 @@ module t;
   end
 
   initial begin
+    x = 8'h33;
+    m = 8'hcc;
+    #1;
     for (cyc = 0; cyc < 16; cyc = cyc + 1) begin
       st = {st[30:0], st[31] ^ st[21] ^ st[1] ^ st[0]};
       x = st[7:0];
@@ -186,10 +194,11 @@ _RAND_PRESERVE_COMB_SV = """\
 `timescale 1ns/1ps
 module t;
   reg [31:0] st = 32'h__SEED__;
-  reg [7:0] a = 8'h00;
-  reg [7:0] b = 8'h00;
-  reg en = 1'b0;
+  reg [7:0] a = 8'h5a;
+  reg [7:0] b = 8'ha5;
+  reg en = 1'b1;
   reg [7:0] comb_y;
+  reg [7:0] comb_p = 8'h5a;
   reg [7:0] latch_q = 8'h00;
   integer cyc;
 
@@ -198,18 +207,31 @@ module t;
     comb_y[7:4] = (comb_y[3:0] + b[3:0]) ^ a[7:4];
   end
 
+  always_comb begin
+    comb_p[3:0] = comb_p[7:4] ^ a[3:0] ^ 4'h__K0__;
+  end
+
   always_latch begin
-    if (en) latch_q = comb_y ^ 8'h__K1__;
+    if (en) latch_q = comb_y ^ comb_p ^ 8'h__K1__;
   end
 
   initial begin
+    a = 8'h33;
+    b = 8'hcc;
+    comb_p[7:4] = 4'h3;
+    en = 1'b1;
+    #1;
     for (cyc = 0; cyc < 16; cyc = cyc + 1) begin
       st = {st[30:0], st[31] ^ st[21] ^ st[1] ^ st[0]};
-      a = st[7:0];
-      b = st[15:8];
-      en = st[16];
+      if (cyc[0]) begin
+        comb_p[7:4] = st[23:20] ^ 4'h5;
+      end else begin
+        a = st[7:0];
+        b = st[15:8];
+        en = st[16];
+      end
       #1;
-      $display("__PFX__%0d=%02x_%02x", cyc, comb_y, latch_q);
+      $display("__PFX__%0d=%02x_%02x_%02x", cyc, comb_y, comb_p, latch_q);
     end
     $finish;
   end
@@ -220,8 +242,8 @@ _RAND_NO_LOOP_SV = """\
 `timescale 1ns/1ps
 module t;
   reg [31:0] st = 32'h__SEED__;
-  reg [7:0] d = 8'h00;
-  reg sel = 1'b0;
+  reg [7:0] d = 8'h5a;
+  reg sel = 1'b1;
   reg [7:0] y_star;
   reg [7:0] y_comb;
   integer cyc;
@@ -239,6 +261,9 @@ module t;
   end
 
   initial begin
+    d = 8'ha5;
+    sel = 1'b0;
+    #1;
     for (cyc = 0; cyc < 16; cyc = cyc + 1) begin
       st = {st[30:0], st[31] ^ st[21] ^ st[1] ^ st[0]};
       d = st[7:0];
@@ -855,7 +880,7 @@ def check_always_comb_and_dfg_preserved(ctx):
         cid,
         _RAND_PRESERVE_COMB_SV,
         "rand_preserve",
-        [("nodfg", ["-fno-dfg", "-fno-decompose", "-fno-bitblast"]), ("default", [])],
+        [("nodfg", ["-Wno-UNOPTFLAT", "-fno-dfg", "-fno-decompose", "-fno-bitblast"]), ("default", ["-Wno-UNOPTFLAT"])],
     )
     return "preserved always_comb/always_latch partial rw, explicit comb behavior, unpacked array, and compiled DFG checks passed"
 
