@@ -1,0 +1,11 @@
+description = "Rust 1.95.0 toolchain, offline Biotite Cargo crates, CCD data, and Python 3.12 runtime for Biotite"
+platforms = ["linux/amd64"]
+provides = ["biotite-python", "rustc", "cargo"]
+
+[[download]]
+url = "https://static.rust-lang.org/dist/rust-1.95.0-x86_64-unknown-linux-gnu.tar.xz"
+sha256 = "2e0338f18ecbaa4a0f631b9e80e8b8e26bb6fe77dd5454fba8a70cf96c1e84a1"
+
+[[download]]
+url = "https://files.pythonhosted.org/packages/7a/ab/541fd1f6b46b3840d5835eac65066cfc2be6029373a094867caf22014632/biotite-2.0.0-cp312-cp312-manylinux_2_28_x86_64.whl"
+sha256 = "653398e5d020561250cb71fb1860432ec99ae3707042fe649909d53abae5229d"

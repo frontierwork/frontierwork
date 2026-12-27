@@ -1,0 +1,4 @@
+kind = "alternative"
+base = "none"
+note = "Keeps original sasa.py and sasa.rs, adds separate molsurf.py and connolly.rs with shifted Fibonacci sampling, 0.025 radius bins, and scipy cKDTree Sc."
+fails = []
