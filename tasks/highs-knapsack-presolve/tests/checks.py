@@ -18,7 +18,9 @@ INFRA_ERROR_MARKERS = (
     "too many open files",
     "[errno 24]",
     "killed (program cc1plus)",
+    "killed signal terminated program",
     "terminated by signal 9",
+    "out of memory",
 )
 EXPECTED_KV_MARKER = {
     "strengthening": "PASS_STRENGTHENING",
