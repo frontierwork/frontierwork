@@ -343,6 +343,38 @@ def build_pr_landed_embed(
     }
 
 
+def build_pr_declined_embed(
+    *,
+    pr_number: int,
+    pr_title: str,
+    pr_url: str,
+    actor: str,
+    reason: str = "",
+    task_id: str = "",
+    proposal_status: str = "",
+    hf_status: str = "",
+) -> dict:
+    fields = [
+        {"name": "Pull Request", "value": _truncate(f"[PR #{pr_number}]({pr_url}) — {pr_title}", 1024), "inline": False},
+        {"name": "Status", "value": "⚪ **Declined & Closed**", "inline": True},
+        {"name": "Declined By", "value": f"@{actor.lstrip('@')}", "inline": True},
+    ]
+    if task_id:
+        fields.append({"name": "Task", "value": f"`{task_id}`", "inline": True})
+    if reason:
+        fields.append({"name": "Reason", "value": _truncate(reason, 1024), "inline": False})
+    if proposal_status:
+        fields.append({"name": "Proposal Issue", "value": _truncate(proposal_status, 1024), "inline": False})
+    if hf_status:
+        fields.append({"name": "Hugging Face Data", "value": _truncate(hf_status, 1024), "inline": False})
+    return {
+        "title": _truncate(f"PR Declined — PR #{pr_number}", 256),
+        "url": pr_url,
+        "color": 0x95A5A6,
+        "fields": fields,
+    }
+
+
 def post_thread_embed(
     webhook_url: str,
     *,

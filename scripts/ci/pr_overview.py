@@ -445,7 +445,8 @@ def render_overview_markdown(
         ])
     lines.append(
         "<sub>Commands: `/review` (Harbor rubric audit) · `/confirm` (provider sign-off after reviewer approval) · "
-        "`/land --dry-run` / `/land` / `/land --lite` (maintainer atomic merge).</sub>"
+        "`/land --dry-run` / `/land` / `/land --lite` (maintainer atomic merge) · "
+        "`/decline [reason]` (maintainer close PR + linked proposal + HF PR).</sub>"
     )
     return "\n".join(lines).strip() + "\n"
 

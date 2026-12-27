@@ -1,0 +1,90 @@
+name: Decline Pull Request
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to decline and close
+        required: true
+        type: string
+      reason:
+        description: Optional decline reason shown on PR, linked Proposal Issue, and HF PR
+        required: false
+        default: ""
+        type: string
+      keep_proposal:
+        description: Close the PR without closing the linked Proposal Issue or paired HF PR
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'issue_comment' && !contains(github.event.comment.body, '/decline'))
+        && format('pr-decline-noop-{0}', github.run_id)
+        || format('pr-decline-{0}', github.event.issue.number || github.event.inputs.pr_number || github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/decline'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      pr_number: ${{ steps.check.outputs.pr_number }}
+      keep_proposal: ${{ steps.check.outputs.keep_proposal }}
+      reason: ${{ steps.check.outputs.reason }}
+      actor: ${{ steps.check.outputs.actor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Authorize /decline caller
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: python3 -B scripts/ci/pr_decline.py --mode gate
+
+  decline:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    environment: production-land
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run atomic PR /decline cleanup
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HF_WRITE_TOKEN: ${{ secrets.HF_WRITE_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          KEEP_PROPOSAL: ${{ needs.gate.outputs.keep_proposal }}
+          DECLINE_REASON: ${{ needs.gate.outputs.reason }}
+          DECLINE_ACTOR: ${{ needs.gate.outputs.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -B scripts/ci/pr_decline.py --mode decline
