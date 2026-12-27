@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Renames internal uv_offset.py module to intrinsic_geodesic_offset.py so no internal module name or private helper symbol is assumed by the verifier."
