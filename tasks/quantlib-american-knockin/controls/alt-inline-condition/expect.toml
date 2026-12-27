@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Clean-room implementation keeping trace recording and dividend knock-in step conditions private inside fdblackscholesbarrierengine.cpp without adding FdmPointHistoryCondition or modifying build files."

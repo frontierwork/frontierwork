@@ -1,0 +1,3 @@
+description = "C++17 toolchain (GCC 13, CMake 3.28, Ninja 1.11, ccache 4.9) and Boost 1.83 development libraries for QuantLib"
+platforms = ["linux/amd64", "linux/arm64"]
+provides = ["quantlib-toolchain"]
