@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from . import credits, image, record, spec
@@ -117,10 +118,27 @@ def generated(task_dir: Path) -> dict:
     return found
 
 
+LEGACY_GRADE_SHA256S = frozenset({
+    "584a5835aa4934770f36057f78acf993f82be27fb9ce05d4fd296469cab2b733",
+})
+
+
 def _keep_legacy_dockerfile(task_dir: Path, actual: bytes) -> bool:
     if not record.is_legacy_admitted(task_dir):
         return False
     return actual == _dockerfile_bytes(task_dir, image.dockerfile_image(task_dir))
+
+
+def _keep_legacy_grade(task_dir: Path, actual: bytes) -> bool:
+    if hashlib.sha256(actual).hexdigest() not in LEGACY_GRADE_SHA256S:
+        return False
+    data = record.load(task_dir)
+    return (
+        data is not None
+        and data.get("format") == spec.RECORD_FORMAT
+        and data.get("admitted") is True
+        and data.get("content_sha256") == record.content_hash(task_dir)
+    )
 
 
 def stale(task_dir: Path) -> list:
@@ -135,6 +153,8 @@ def stale(task_dir: Path) -> list:
         if actual == content:
             continue
         if rel == "environment/Dockerfile" and _keep_legacy_dockerfile(task_dir, actual):
+            continue
+        if rel == "tests/grade.py" and _keep_legacy_grade(task_dir, actual):
             continue
         found.append(rel)
     return found
@@ -151,6 +171,8 @@ def sync(task_dir: Path, upgrade_legacy: bool = False) -> list:
             if actual == content:
                 continue
             if not upgrade_legacy and rel == "environment/Dockerfile" and _keep_legacy_dockerfile(task_dir, actual):
+                continue
+            if not upgrade_legacy and rel == "tests/grade.py" and _keep_legacy_grade(task_dir, actual):
                 continue
         changed.append(rel)
     for rel in changed:
