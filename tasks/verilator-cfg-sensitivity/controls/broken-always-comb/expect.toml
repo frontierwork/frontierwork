@@ -1,0 +1,4 @@
+kind = "regression"
+base = "reference"
+note = "Suppresses whole-variable sensitivity in always_comb and always_latch whenever any partial write occurs."
+fails = ["always-comb-and-dfg-preserved"]

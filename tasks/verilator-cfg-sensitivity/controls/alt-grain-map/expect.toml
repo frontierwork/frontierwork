@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Independent GrainSpanSet container in V3StaticPrefix.h (leaving V3Container.h untouched) with a deque worklist fixpoint solver in V3CfgLiveVariables."

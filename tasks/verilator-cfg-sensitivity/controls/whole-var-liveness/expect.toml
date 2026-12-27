@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Kills the entire variable on any partial write instead of per-grain intervals, losing sensitivity on disjoint bit-slices and array elements."
+fails = ["partial-rw-sensitivity", "explicit-sens-semantics", "cfg-stmt-coverage", "ieee-iverilog-parity"]
