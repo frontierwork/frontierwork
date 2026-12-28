@@ -22,4 +22,5 @@ jobs:
           PR_ACTION: ${{ github.event.action }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: echo "Triggered gate evaluation for PR #${PR_NUMBER} (${PR_ACTION}, draft=${PR_DRAFT}, sha=${HEAD_SHA})"
+        run: |
+          printf 'Triggered gate evaluation for PR #%s (%s, draft=%s, sha=%s)\n' "${PR_NUMBER}" "${PR_ACTION}" "${PR_DRAFT}" "${HEAD_SHA}"
