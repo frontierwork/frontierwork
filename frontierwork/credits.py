@@ -23,15 +23,15 @@ TRACK_A = "track-a"
 TRACK_B = "track-b"
 TRACKS = (TRACK_A, TRACK_B)
 
-DEFAULT_TRACK_A_POINTS = 10.0
-DEFAULT_TRACK_B_PROVIDER_POINTS = 6.0
-DEFAULT_TRACK_B_PACKAGER_POINTS = 4.0
-DEFAULT_REVIEW_POINTS = 2.0
-DEFAULT_REVIEW_CAP = 16.0
-DEFAULT_BONUS_MIN = 2.0
-DEFAULT_BONUS_MAX = 4.0
-DEFAULT_CORE_THRESHOLD = 40.0
-DEFAULT_CONTRIBUTOR_THRESHOLD = 12.0
+DEFAULT_TRACK_A_POINTS = 1.5
+DEFAULT_TRACK_B_PROVIDER_POINTS = 1.0
+DEFAULT_TRACK_B_PACKAGER_POINTS = 0.5
+DEFAULT_REVIEW_POINTS = 0.25
+DEFAULT_REVIEW_CAP = 0.0
+DEFAULT_BONUS_MIN = 0.5
+DEFAULT_BONUS_MAX = 0.5
+DEFAULT_CORE_THRESHOLD = 4.0
+DEFAULT_CONTRIBUTOR_THRESHOLD = 1.0
 
 SHARE_TOL = 1e-6
 
@@ -58,7 +58,7 @@ BAD_AFFILIATIONS = frozenset({
     "none provided",
 })
 
-VALID_ROLES = frozenset({"contributor", "reviewer", "maintainer"})
+VALID_ROLES = frozenset({"contributor", "paired_engineer", "reviewer", "senior_reviewer", "maintainer"})
 VALID_TIER_OVERRIDES = frozenset({"", "lead", "advisor"})
 
 PERSON_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -103,6 +103,14 @@ class Person:
     @property
     def is_maintainer(self) -> bool:
         return "maintainer" in self.roles or self.tier_override == "lead"
+
+    @property
+    def can_package(self) -> bool:
+        return "paired_engineer" in self.roles or self.is_maintainer
+
+    @property
+    def can_review(self) -> bool:
+        return "reviewer" in self.roles or "senior_reviewer" in self.roles or self.is_maintainer
 
     @property
     def is_scored(self) -> bool:
@@ -197,7 +205,7 @@ class PersonStanding:
 
     @property
     def review_eligible(self) -> bool:
-        return len(self.merged_tasks) >= 1
+        return self.person.can_review
 
 
 @dataclass
@@ -262,6 +270,11 @@ def _fmt_pts(value: float) -> str:
     return text
 
 
+def _fmt_credits(value: float) -> str:
+    unit = "credit" if abs(float(value) - 1.0) < SHARE_TOL else "credits"
+    return f"{_fmt_pts(value)} {unit}"
+
+
 def _md_escape(value: str) -> str:
     return " ".join(str(value).split()).replace("|", "\\|")
 
@@ -321,7 +334,14 @@ def _parse_rules(raw: dict, report: rules.Report | None, path: Path | None) -> S
         ("contributor_threshold", defaults.contributor_threshold),
     ):
         val = raw.get(key, default)
-        if not _is_number(val) or float(val) <= 0:
+        if key == "review_cap":
+            if not _is_number(val) or float(val) < 0:
+                if report is not None:
+                    report.add("repo-contributors", path, "[rules].review_cap must be a non-negative number (0 = uncapped)")
+                values[key] = default
+            else:
+                values[key] = float(val)
+        elif not _is_number(val) or float(val) <= 0:
             if report is not None:
                 report.add("repo-contributors", path, f"[rules].{key} must be a positive number")
             values[key] = default
@@ -748,6 +768,14 @@ def parse_task_credits(
                 toml_path,
                 f"same person in both providers and packagers ({', '.join(overlap)}); use track = 'track-a'",
             )
+        if people is not None and report is not None:
+            for alloc in packagers:
+                if alloc.id in people and not people[alloc.id].can_package:
+                    report.add(
+                        "config-credits",
+                        toml_path,
+                        f"packagers: {alloc.id!r} does not have paired_engineer or maintainer role",
+                    )
 
     reviewers = _parse_allocations(
         raw.get("reviewers", []),
@@ -763,6 +791,12 @@ def parse_task_credits(
     for rev in reviewers:
         if rev.id in contributors_on_task and report is not None:
             report.add("config-credits", toml_path, f"self-review is not allowed ({rev.id!r})")
+        if people is not None and rev.id in people and not people[rev.id].can_review and report is not None:
+            report.add(
+                "config-credits",
+                toml_path,
+                f"reviewers: {rev.id!r} does not have reviewer, senior_reviewer, or maintainer role",
+            )
 
     bonus: BonusSpec | None = None
     raw_bonus = raw.get("bonus")
@@ -1062,18 +1096,9 @@ def compute(root: Path = spec.REPO_ROOT, *, include_candidates: bool = False) ->
         )
 
     for st in standings_by_id.values():
-        capped = round(min(st.review_raw, scoring.review_cap), 6)
-        if st.review_eligible:
-            st.review_credited = capped
-            st.review_pending = 0.0
-        else:
-            st.review_credited = 0.0
-            st.review_pending = capped
-            if st.review_raw > 0 and st.person.is_scored:
-                warnings.append(
-                    f"{st.person.id}: {_fmt_pts(st.review_pending)} review points pending "
-                    "eligibility (requires at least 1 merged task)"
-                )
+        capped = round(min(st.review_raw, scoring.review_cap), 6) if scoring.review_cap > 0 else round(st.review_raw, 6)
+        st.review_credited = capped
+        st.review_pending = 0.0
         st.tier = _assign_tier(st, scoring)
 
     all_standings = list(standings_by_id.values())
@@ -1223,6 +1248,12 @@ def render_markdown(report: CreditsReport) -> str:
         lite_word = "task" if lite_count == 1 else "tasks"
         scope_note += f", {lite_count} lite {lite_word} (0 pts)"
 
+    review_cap_note = f"capped at {_fmt_pts(sc.review_cap)}" if sc.review_cap > 0 else "uncapped"
+    bonus_note = (
+        f"`+{_fmt_pts(sc.bonus_max)}` / task"
+        if abs(sc.bonus_min - sc.bonus_max) < SHARE_TOL
+        else f"`+{_fmt_pts(sc.bonus_min)}` to `+{_fmt_pts(sc.bonus_max)}`"
+    )
     lines = [
         GENERATED_BANNER,
         "",
@@ -1230,23 +1261,25 @@ def render_markdown(report: CreditsReport) -> str:
         "",
         f"- **Data Freeze**: {reg.freeze_date}",
         f"- **Scope**: {scope_note}",
-        f"- **Scoring Rules**: Track A `+{_fmt_pts(sc.track_a_points)}` (conserved across co-authors), "
-        f"Track B `+{_fmt_pts(sc.track_b_provider_points)}` expert + `+{_fmt_pts(sc.track_b_packager_points)}` "
-        f"engineering pair (conserved 6+4=10), PR deep review `+{_fmt_pts(sc.review_points)}` per reviewer "
-        f"(independent per reviewer; requires ≥ 1 merged task; capped at {_fmt_pts(sc.review_cap)} pts), "
-        f"Maintainer bonus `+{_fmt_pts(sc.bonus_min)}` to `+{_fmt_pts(sc.bonus_max)}`, "
-        "Lite tasks (`lite/`) `0` pts (Acknowledgements only)",
-        f"- **Authorship Tiers**: Project Leadership (unscored, listed separately), "
-        f"Core Contributors (≥ {_fmt_pts(sc.core_threshold)} pts), "
-        f"Contributors (≥ {_fmt_pts(sc.contributor_threshold)} pts), "
-        f"Acknowledgements (< {_fmt_pts(sc.contributor_threshold)} pts or voluntary opt-out). "
-        "Within each contributor tier, members are ordered by descending total points.",
+        f"- **Scoring Rules**: Track A `+{_fmt_pts(sc.track_a_points)}` / task (conserved across co-authors), "
+        f"Track B `+{_fmt_pts(sc.track_b_provider_points)}` domain expert + `+{_fmt_pts(sc.track_b_packager_points)}` "
+        f"paired engineer (conserved `{_fmt_pts(sc.track_b_provider_points)}+{_fmt_pts(sc.track_b_packager_points)}={_fmt_pts(sc.track_a_points)}`; "
+        "paired engineers assigned by maintainers), "
+        f"Deep Review `+{_fmt_pts(sc.review_points * 2)}` / 2 PRs (`+{_fmt_pts(sc.review_points)}` / PR, independent per invited formal reviewer; {review_cap_note}), "
+        f"Exceptional Task Bonus {bonus_note} (maintainer-awarded), "
+        "Lite tasks (`lite/`) `0` credits (Acknowledgements only)",
+        f"- **Authorship Tiers & Roles**: Project Leadership (unscored, listed separately), "
+        f"Core Contributors (≥ {_fmt_credits(sc.core_threshold)}), "
+        f"Contributors (≥ {_fmt_credits(sc.contributor_threshold)}, paper co-authorship eligible), "
+        f"Acknowledgements (< {_fmt_credits(sc.contributor_threshold)} or voluntary opt-out). "
+        "Paired Engineer, Reviewer, and Senior Reviewer roles are invited or promoted by maintainers—not automatically granted by credits. "
+        "Within each contributor tier, members are ordered by descending total credits.",
         "- **Source of Truth**: `contributors.toml` and `[metadata.credits]` in each admitted task's `task.toml`. "
         "Refresh with `python3 -m frontierwork sync` or export CSV/JSON/LaTeX with `python3 -m frontierwork credits`.",
         "",
         "## Project Leadership",
         "",
-        "Project Leads are listed separately from the point-based contributor tiers; their individual task and review records remain audited in the Task Credit Ledger below to preserve 10-point conservation.",
+        f"Project Leads are listed separately from the credit-based contributor tiers; their individual task and review records remain audited in the Task Credit Ledger below to preserve {_fmt_pts(sc.track_a_points)}-credit conservation.",
         "",
         *_format_leadership_table(report.leadership),
     ]
@@ -1261,11 +1294,11 @@ def render_markdown(report: CreditsReport) -> str:
 
     lines.extend([
         "",
-        f"## Core Contributors (≥ {_fmt_pts(sc.core_threshold)} pts)",
+        f"## Core Contributors (≥ {_fmt_credits(sc.core_threshold)})",
         "",
         *_format_tier_table(report.core, include_rank=True),
         "",
-        f"## Contributors (≥ {_fmt_pts(sc.contributor_threshold)} pts)",
+        f"## Contributors (≥ {_fmt_credits(sc.contributor_threshold)})",
         "",
         *_format_tier_table(report.contributors, include_rank=True),
         "",
@@ -1292,7 +1325,7 @@ def render_markdown(report: CreditsReport) -> str:
         "",
         "## Task Credit Ledger",
         "",
-        "| Task | Track | PR | Base Allocation (10 pts conserved) | Reviewers (+2 each) | Bonus |",
+        f"| Task | Track | PR | Base Allocation ({_fmt_pts(sc.track_a_points)} conserved) | Reviewers (+{_fmt_pts(sc.review_points)}/PR) | Bonus |",
         "|---|---|---:|---|---|---|",
     ])
     for row in report.tasks:
@@ -1631,7 +1664,7 @@ def render_readme_contributors(report: CreditsReport) -> str:
         lines.append("**Acknowledgements:** " + ", ".join(_md_escape(n) for n in ack_names))
     if lines:
         lines.append("")
-    lines.append(f"See [{DOC}]({DOC}) for the live 10-point credit standings and task ledger.")
+    lines.append(f"See [{DOC}]({DOC}) for the live credit standings and task ledger.")
     return "\n".join(lines)
 
 
