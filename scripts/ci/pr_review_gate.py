@@ -50,6 +50,13 @@ def normalize_model_for_agent(agent: str, model: str) -> str:
     return slug
 
 
+def _write_summary(lines: list[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines).rstrip() + "\n")
+
+
 def _write_output(values: dict[str, str]) -> None:
     out_path = os.environ.get("GITHUB_OUTPUT", "")
     lines = [f"{k}={v}" for k, v in values.items()]
@@ -239,18 +246,20 @@ def main() -> int:
     run_url = ""
     if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
         run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    placeholder = (
-        f"{RUBRIC_MARKER}\n"
-        f"### FrontierWork Task Implementation Review — `{task_path}` ⏳\n\n"
-        f"Running Harbor rubric check (`agent={agent}`, `model={model}`, `effort={effort or 'default'}`) on `{head_sha[:7]}`...\n\n"
-        + (f"<sub>[Workflow run]({run_url})</sub>\n" if run_url else "")
-    )
-    upsert_sticky_comment(repo, pr_number, RUBRIC_MARKER, placeholder, token)
+    summary_lines = [
+        f"### FrontierWork Task Implementation Review — `{task_path}` ⏳",
+        "",
+        f"Running Harbor rubric check on PR #{pr_number} (`agent={agent}`, `model={model}`, `effort={effort or 'default'}`) at `{head_sha[:7]}`...",
+    ]
+    if run_url:
+        summary_lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
+    _write_summary(summary_lines)
 
     _write_output({
         "should_run": "true",
         "pr_number": str(pr_number),
         "head_sha": head_sha,
+        "head_short": head_sha[:7],
         "task_path": task_path,
         "agent": agent,
         "model": model,

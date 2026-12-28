@@ -1260,8 +1260,25 @@ def rerun_land_gate_workflow(
     head_sha: str,
     token: str,
     *,
+    pr_number: int = 0,
+    base_ref: str = "main",
     api_fn=gh_api,
 ) -> tuple[bool, int | None, str]:
+    if pr_number > 0:
+        dcode, dresp = api_fn(
+            f"repos/{repo}/actions/workflows/land-gate.yml/dispatches",
+            token,
+            method="POST",
+            body={
+                "ref": base_ref or "main",
+                "inputs": {"pr_number": str(pr_number), "strict": "true"},
+            },
+        )
+        if 200 <= dcode < 300:
+            return True, None, f"Dispatched `Land Gate` workflow for PR #{pr_number} on `{head_sha[:7]}`."
+        if dcode not in (404, 422):
+            msg = dresp.get("message") if isinstance(dresp, dict) else str(dresp)
+            return False, None, f"GitHub workflow dispatch API rejected `land-gate.yml` (HTTP {dcode}: {msg})"
     code, payload = api_fn(
         f"repos/{repo}/actions/workflows/land-gate.yml/runs?head_sha={urllib.parse.quote(head_sha, safe='')}&per_page=10",
         token,
@@ -1657,6 +1674,8 @@ def execute_land(
                     repo,
                     merge_sha,
                     eff_checks_token,
+                    pr_number=pr_number,
+                    base_ref=plan["base_ref"],
                     api_fn=api_fn,
                 )
                 if not rerun_ok:

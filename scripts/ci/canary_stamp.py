@@ -66,6 +66,8 @@ def main() -> int:
             _stamp_endpoint(f"repos/{repo}/issues/{issue['number']}", str(issue.get("body") or ""), token)
     elif event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
+        if str(wf.get("conclusion") or "").lower() == "cancelled":
+            return 0
         for pr in resolve_workflow_run_prs(repo, wf, token):
             if pr.get("number"):
                 _stamp_endpoint(f"repos/{repo}/pulls/{pr['number']}", str(pr.get("body") or ""), token)

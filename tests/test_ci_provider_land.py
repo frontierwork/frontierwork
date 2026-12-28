@@ -31,6 +31,10 @@ land_gate = _load_ci("land_gate")
 pr_confirm = _load_ci("pr_confirm")
 pr_land = _load_ci("pr_land")
 pr_overview = _load_ci("pr_overview")
+pr_review_gate = _load_ci("pr_review_gate")
+proposal_gate = _load_ci("proposal_gate")
+proposal_handler = _load_ci("proposal_handler")
+render_harbor_check = _load_ci("render_harbor_check")
 review_labels = _load_ci("review_labels")
 
 SHA_1 = "1111111111111111111111111111111111111111"
@@ -1623,13 +1627,10 @@ class PrLandWorkflowTest(unittest.TestCase):
         clock = [0.0]
 
         def rerun_api(path, tok, method="GET", body=None):
-            if "/actions/workflows/land-gate.yml/runs" in path:
-                rerun_calls.append((method, path, tok))
-                return 200, {"workflow_runs": [{"id": 9001, "status": "completed", "conclusion": "failure"}]}
-            if method == "POST" and path.endswith("/actions/runs/9001/rerun"):
-                rerun_calls.append((method, path, tok))
+            if method == "POST" and path.endswith("/actions/workflows/land-gate.yml/dispatches"):
+                rerun_calls.append((method, path, tok, body))
                 rerun_triggered[0] = True
-                return 201, {}
+                return 204, None
             if "/check-runs" in path and rerun_triggered[0]:
                 post_rerun_polls[0] += 1
                 if post_rerun_polls[0] == 1:
@@ -1677,18 +1678,43 @@ class PrLandWorkflowTest(unittest.TestCase):
             time_fn=lambda: clock[0],
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(len(rerun_calls), 2)
-        self.assertTrue(all(tok == checks_tok for _, _, tok in rerun_calls))
+        self.assertEqual(len(rerun_calls), 1)
+        self.assertEqual(rerun_calls[0][2], checks_tok)
+        self.assertEqual(rerun_calls[0][3], {"ref": "main", "inputs": {"pr_number": "18", "strict": "true"}})
         self.assertEqual(post_rerun_polls[0], 3)
         self.assertEqual(h["state"]["merge_calls"][0]["sha"], SHA_1)
-        self.assertIn("Re-triggered `Land Gate` workflow run `9001`", h["state"]["comments"][0])
+        self.assertIn("Dispatched `Land Gate` workflow for PR #18", h["state"]["comments"][0])
+
+        fallback_calls: list[tuple[str, str]] = []
+
+        def fallback_rerun_api(path, tok, method="GET", body=None):
+            if method == "POST" and path.endswith("/actions/workflows/land-gate.yml/dispatches"):
+                return 422, {"message": "Workflow does not have workflow_dispatch trigger"}
+            if "/actions/workflows/land-gate.yml/runs" in path:
+                fallback_calls.append((method, path))
+                return 200, {"workflow_runs": [{"id": 9001, "status": "completed", "conclusion": "failure"}]}
+            if method == "POST" and path.endswith("/actions/runs/9001/rerun"):
+                fallback_calls.append((method, path))
+                return 201, {}
+            return 200, {}
+
+        fb_ok, fb_id, fb_msg = pr_land.rerun_land_gate_workflow(
+            "frontierwork/frontierwork",
+            SHA_1,
+            checks_tok,
+            pr_number=18,
+            base_ref="main",
+            api_fn=fallback_rerun_api,
+        )
+        self.assertTrue(fb_ok)
+        self.assertEqual(fb_id, 9001)
+        self.assertIn("Re-triggered `Land Gate` workflow run `9001`", fb_msg)
+        self.assertEqual(len(fallback_calls), 2)
 
         h_err = self._make_land_harness(hf_already_on_main=False, release="admitted")
 
         def rerun_denied_api(path, tok, method="GET", body=None):
-            if "/actions/workflows/land-gate.yml/runs" in path:
-                return 200, {"workflow_runs": [{"id": 9001, "status": "completed", "conclusion": "failure"}]}
-            if method == "POST" and path.endswith("/actions/runs/9001/rerun"):
+            if method == "POST" and path.endswith("/actions/workflows/land-gate.yml/dispatches"):
                 return 403, {"message": "Resource not accessible"}
             return h_err["api_fn"](path, tok, method=method, body=body)
 
@@ -1781,13 +1807,17 @@ class LandGateTest(unittest.TestCase):
 
     def test_workflow_permissions_and_review_labels_exclusion(self):
         wf_text = (REPO_ROOT / ".github" / "workflows" / "land-gate.yml").read_text(encoding="utf-8")
-        self.assertIn("ref: ${{ github.base_ref }}", wf_text)
         self.assertIn("persist-credentials: false", wf_text)
+        self.assertIn("permissions: {}", wf_text)
         self.assertIn("contents: read", wf_text)
         self.assertIn("pull-requests: read", wf_text)
-        self.assertNotIn(": write", wf_text)
-        self.assertIn("land-gate:", wf_text)
+        self.assertIn("checks: write", wf_text)
+        self.assertIn("workflow_run:", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
         self.assertIn("HF_TOKEN: ${{ secrets.HF_TOKEN }}", wf_text)
+
+        prop_wf = (REPO_ROOT / ".github" / "workflows" / "proposal-gate.yml").read_text(encoding="utf-8")
+        self.assertNotIn(": write", prop_wf)
 
         review_wf = (REPO_ROOT / ".github" / "workflows" / "review-labels.yml").read_text(encoding="utf-8")
         self.assertNotIn("Land Gate", review_wf)
@@ -3028,6 +3058,513 @@ class HardeningWorkflowAndCleanupTest(unittest.TestCase):
         )
         self.assertFalse(ok_bad)
         self.assertIn("api_error_422", msg_bad)
+
+
+class NotificationNoiseAndGateHardeningTest(unittest.TestCase):
+    def test_proposal_gate_checks_api_states_and_never_skips(self):
+        posted_checks: list[dict] = []
+        issues_map = {
+            73: {"number": 73, "labels": [{"name": "task-proposal"}, {"name": "track-a"}]},
+            74: {"number": 74, "labels": [{"name": "task-proposal"}, {"name": "proposal:accepted"}]},
+            75: {"number": 75, "labels": [{"name": "task-proposal"}, {"name": "proposal:closed"}]},
+        }
+        pr_files = [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and "/pulls/79/files" in path:
+                return 200, pr_files
+            if method == "GET" and "/issues/" in path:
+                num = int(path.rsplit("/", 1)[-1])
+                if num in issues_map:
+                    return 200, issues_map[num]
+                return 404, {"message": "Not Found"}
+            if method == "POST" and path.endswith("/check-runs"):
+                posted_checks.append(dict(body))
+                return 201, {"id": 1000 + len(posted_checks)}
+            return 200, {}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            draft_pending = proposal_gate.publish_proposal_gate(
+                repo="frontierwork/frontierwork",
+                pr={"number": 79, "draft": True, "body": "Proposal: #73", "head": {"sha": SHA_1}},
+                token="tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertFalse(draft_pending["ok"])
+            self.assertEqual(draft_pending["conclusion"], "action_required")
+            self.assertFalse(draft_pending["should_fail_workflow"])
+            self.assertEqual(posted_checks[-1]["name"], "proposal-gate")
+            self.assertEqual(posted_checks[-1]["head_sha"], SHA_1)
+            self.assertEqual(posted_checks[-1]["conclusion"], "action_required")
+
+            ready_pending = proposal_gate.publish_proposal_gate(
+                repo="frontierwork/frontierwork",
+                pr={"number": 79, "draft": False, "body": "Proposal: #73", "head": {"sha": SHA_1}},
+                token="tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertEqual(ready_pending["conclusion"], "action_required")
+            self.assertFalse(ready_pending["should_fail_workflow"])
+
+            ready_closed = proposal_gate.publish_proposal_gate(
+                repo="frontierwork/frontierwork",
+                pr={"number": 79, "draft": False, "body": "Proposal: #75", "head": {"sha": SHA_1}},
+                token="tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertEqual(ready_closed["conclusion"], "failure")
+            self.assertFalse(ready_closed["should_fail_workflow"])
+
+            ready_approved = proposal_gate.publish_proposal_gate(
+                repo="frontierwork/frontierwork",
+                pr={"number": 79, "draft": False, "body": "Proposal: #74", "head": {"sha": SHA_1}},
+                token="tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertTrue(ready_approved["ok"])
+            self.assertEqual(ready_approved["conclusion"], "success")
+            self.assertFalse(ready_approved["should_fail_workflow"])
+
+            def err_api(path, token, method="GET", body=None):
+                if "/pulls/79/files" in path:
+                    return 500, {"message": "Internal Error"}
+                if method == "POST" and path.endswith("/check-runs"):
+                    posted_checks.append(dict(body))
+                    return 201, {"id": 2000}
+                return 200, {}
+
+            api_err = proposal_gate.publish_proposal_gate(
+                repo="frontierwork/frontierwork",
+                pr={"number": 79, "draft": True, "body": "Proposal: #73", "head": {"sha": SHA_1}},
+                token="tok",
+                base_root=base,
+                api_fn=err_api,
+            )
+            self.assertEqual(api_err["conclusion"], "failure")
+            self.assertTrue(api_err["should_fail_workflow"])
+
+    def test_proposal_approve_and_decline_refresh_linked_open_prs_and_prevent_stale_success(self):
+        posted_checks: list[dict] = []
+        pr_labels = ["new task", "waiting on author"]
+        prop_labels = ["task-proposal", "proposal:accepted"]
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.startswith("repos/frontierwork/frontierwork/pulls?state=open"):
+                return 200, [
+                    {
+                        "number": 79,
+                        "state": "open",
+                        "draft": False,
+                        "body": "Proposal: #73\n",
+                        "head": {"sha": SHA_1},
+                        "labels": [{"name": n} for n in pr_labels],
+                    },
+                    {
+                        "number": 80,
+                        "state": "open",
+                        "draft": True,
+                        "body": "Proposal: #72\n",
+                        "head": {"sha": SHA_2},
+                        "labels": [{"name": "new task"}],
+                    },
+                ]
+            if method == "GET" and "/pulls/79/files" in path:
+                return 200, [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+            if method == "GET" and path.endswith("/issues/73"):
+                return 200, {"number": 73, "labels": [{"name": n} for n in prop_labels]}
+            if method == "GET" and path.endswith("/issues/79"):
+                return 200, {"labels": [{"name": n} for n in pr_labels]}
+            if method == "DELETE" and "/issues/79/labels/" in path:
+                name = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if name in pr_labels:
+                    pr_labels.remove(name)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/79/labels"):
+                for lbl in body["labels"]:
+                    if lbl not in pr_labels:
+                        pr_labels.append(lbl)
+                return 200, {}
+            if method == "GET" and "/check-runs" in path:
+                return 200, {"check_runs": [{"id": 1, "name": "check", "status": "completed", "conclusion": "success"}]}
+            if method == "GET" and path.endswith("/pulls/79/reviews?per_page=100"):
+                return 200, []
+            if method == "POST" and path.endswith("/check-runs"):
+                posted_checks.append(dict(body))
+                return 201, {"id": 3000 + len(posted_checks)}
+            return 200, {}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            res_approve = proposal_handler._refresh_linked_prs_proposal_gate(
+                "frontierwork/frontierwork",
+                73,
+                "tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertEqual(len(res_approve), 1)
+            self.assertEqual(res_approve[0]["pr_number"], 79)
+            self.assertEqual(posted_checks[-1]["conclusion"], "success")
+            self.assertIn("waiting on reviewer", pr_labels)
+            self.assertNotIn("waiting on author", pr_labels)
+
+            prop_labels[:] = ["task-proposal", "proposal:closed"]
+            res_decline = proposal_handler._refresh_linked_prs_proposal_gate(
+                "frontierwork/frontierwork",
+                73,
+                "tok",
+                base_root=base,
+                api_fn=fake_api,
+            )
+            self.assertEqual(len(res_decline), 1)
+            self.assertEqual(posted_checks[-1]["conclusion"], "failure")
+            self.assertIn("waiting on author", pr_labels)
+
+    def test_land_gate_publish_separates_preland_hold_from_landing_failure(self):
+        posted_checks: list[dict] = []
+        files = [
+            {"filename": "tasks/demo-task/task.toml", "status": "added"},
+            {"filename": "tasks/demo-task/data.json", "status": "added"},
+        ]
+        admitted_toml = SAMPLE_TASK_TOML.replace('"candidate"', '"admitted"')
+
+        def run_pub(*, is_draft: bool, toml_text: str, hf_ok: bool, strict: bool = False):
+            def fake_api(path, token, method="GET", body=None):
+                if "/pulls/79/files" in path:
+                    return 200, files
+                if f"contents/tasks/demo-task/task.toml?ref={SHA_1}" in path:
+                    return 200, _b64(toml_text)
+                if f"contents/tasks/demo-task/data.json?ref={SHA_1}" in path:
+                    return 200, _b64(json.dumps(SAMPLE_DATA_JSON))
+                if method == "POST" and path.endswith("/check-runs"):
+                    posted_checks.append(dict(body))
+                    return 201, {"id": 4000 + len(posted_checks)}
+                return 404, {"message": "Not Found"}
+
+            def fake_hf(req, timeout=20):
+                if hf_ok:
+                    return _FakeResp(SAMPLE_MANIFEST)
+                raise _http_err(req.full_url, 404)
+
+            with tempfile.TemporaryDirectory() as td:
+                return land_gate.publish_land_gate(
+                    repo="frontierwork/frontierwork",
+                    pr={
+                        "number": 79,
+                        "draft": is_draft,
+                        "head": {"sha": SHA_1, "repo": {"full_name": "frontierwork/frontierwork"}},
+                        "base": {"repo": {"full_name": "frontierwork/frontierwork"}},
+                    },
+                    token="tok",
+                    hf_token="hf-tok",
+                    strict=strict,
+                    base_root=Path(td),
+                    api_fn=fake_api,
+                    hf_opener=fake_hf,
+                )
+
+        res_draft = run_pub(is_draft=True, toml_text=SAMPLE_TASK_TOML, hf_ok=False)
+        self.assertEqual(res_draft["conclusion"], "action_required")
+        self.assertFalse(res_draft["should_fail_workflow"])
+
+        res_review = run_pub(is_draft=False, toml_text=SAMPLE_TASK_TOML, hf_ok=False)
+        self.assertEqual(res_review["conclusion"], "action_required")
+        self.assertFalse(res_review["should_fail_workflow"])
+
+        res_bypass = run_pub(is_draft=False, toml_text=admitted_toml, hf_ok=False)
+        self.assertEqual(res_bypass["conclusion"], "failure")
+        self.assertTrue(res_bypass["should_fail_workflow"])
+
+        res_strict = run_pub(is_draft=False, toml_text=SAMPLE_TASK_TOML, hf_ok=False, strict=True)
+        self.assertEqual(res_strict["conclusion"], "failure")
+        self.assertTrue(res_strict["should_fail_workflow"])
+
+        res_landed = run_pub(is_draft=False, toml_text=admitted_toml, hf_ok=True)
+        self.assertTrue(res_landed["ok"])
+        self.assertEqual(res_landed["conclusion"], "success")
+        self.assertFalse(res_landed["should_fail_workflow"])
+
+    def test_evaluate_required_checks_uses_latest_gate_run_and_rejects_spoofed_app(self):
+        runs = [
+            {"id": 10, "name": "check", "status": "completed", "conclusion": "success", "app": {"id": 15368}, "check_suite": {"id": 100}},
+            {"id": 20, "name": "proposal-gate", "status": "completed", "conclusion": "action_required", "app": {"id": 15368}, "check_suite": {"id": 200}},
+            {"id": 30, "name": "proposal-gate", "status": "completed", "conclusion": "success", "app": {"id": 15368}, "check_suite": {"id": 201}},
+            {"id": 40, "name": "land-gate", "status": "completed", "conclusion": "action_required", "app": {"id": 15368}, "check_suite": {"id": 300}},
+            {"id": 50, "name": "land-gate", "status": "completed", "conclusion": "success", "app": {"id": 99999}, "check_suite": {"id": 301}},
+        ]
+        res = common.evaluate_required_checks(
+            "frontierwork/frontierwork",
+            SHA_1,
+            "tok",
+            api_fn=lambda p, t, **kw: (200, {"check_runs": runs}),
+            required=common.LAND_REQUIRED_CHECKS,
+        )
+        self.assertTrue(res["checks"]["check"]["ok"])
+        self.assertTrue(res["checks"]["Proposal Gate"]["ok"])
+        self.assertFalse(res["checks"]["Land Gate"]["ok"])
+        self.assertEqual(res["checks"]["Land Gate"]["status"], "action_required")
+
+    def test_rubric_review_cancels_stale_head_preserves_real_fail_and_omits_running_comment(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "pr-rubric-review.yml").read_text(encoding="utf-8")
+        self.assertIn("run-name:", wf_text)
+        self.assertIn("PR #{0}", wf_text)
+        self.assertIn("name: review PR #${{ needs.gate.outputs.pr_number }} @ ${{ needs.gate.outputs.head_short }}", wf_text)
+        self.assertIn("actions: write", wf_text)
+        self.assertIn("--run-id", wf_text)
+
+        cancelled_ids: list[int] = []
+
+        def fake_cancel_api(path, token, method="GET", body=None):
+            if "status=in_progress" in path:
+                return 200, {
+                    "workflow_runs": [
+                        {"id": 501, "display_title": "Task Implementation Rubric Review (PR #79)"},
+                        {"id": 502, "display_title": "Task Implementation Rubric Review (PR #79)"},
+                        {"id": 503, "display_title": "Task Implementation Rubric Review (PR #7)"},
+                    ]
+                }
+            if "status=queued" in path:
+                return 200, {"workflow_runs": []}
+            if path.endswith("/runs/501/jobs?per_page=20"):
+                return 200, {"jobs": [{"name": "gate"}, {"name": "review PR #79 @ 63014d5"}]}
+            if path.endswith("/runs/502/jobs?per_page=20"):
+                return 200, {"jobs": [{"name": "gate"}, {"name": "review PR #79 @ 958a3d5"}]}
+            if path.endswith("/runs/503/jobs?per_page=20"):
+                return 200, {"jobs": [{"name": "gate"}, {"name": "review PR #7 @ 63014d5"}]}
+            if method == "POST" and "/actions/runs/" in path and path.endswith("/cancel"):
+                rid = int(path.split("/actions/runs/", 1)[1].split("/", 1)[0])
+                cancelled_ids.append(rid)
+                return 202, {}
+            return 200, {}
+
+        got = common.cancel_stale_rubric_runs(
+            "frontierwork/frontierwork",
+            79,
+            "958a3d5dcbc4d02c8f3beb650d22b543dc4b37ca",
+            "tok",
+            api_fn=fake_cancel_api,
+        )
+        self.assertEqual(got, [501])
+        self.assertEqual(cancelled_ids, [501])
+
+        posted_comments: list[str] = []
+        self_cancels: list[str] = []
+
+        def render_api_current(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/pulls/79"):
+                return 200, {"state": "open", "head": {"sha": SHA_1}}
+            if method == "GET" and path.endswith("/issues/79/comments?per_page=100"):
+                return 200, []
+            if method == "POST" and path.endswith("/issues/79/comments"):
+                posted_comments.append(body["body"])
+                return 201, {"id": 901, "body": body["body"]}
+            if method == "POST" and path.endswith("/cancel"):
+                self_cancels.append(path)
+                return 202, {}
+            return 200, {}
+
+        rc_fail, sup_fail = render_harbor_check.publish_or_supersede(
+            repo="frontierwork/frontierwork",
+            pr_number=79,
+            head_sha=SHA_1,
+            md=f"{render_harbor_check.RUBRIC_MARKER}\nFAIL 7/8\n",
+            passed_n=7,
+            failed_n=1,
+            token="tok",
+            run_id="999",
+            api_fn=render_api_current,
+        )
+        self.assertEqual(rc_fail, 1)
+        self.assertFalse(sup_fail)
+        self.assertEqual(len(posted_comments), 1)
+        self.assertEqual(self_cancels, [])
+
+        posted_comments.clear()
+
+        def render_api_superseded(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/pulls/79"):
+                return 200, {"state": "open", "head": {"sha": SHA_2}}
+            if method == "POST" and path.endswith("/issues/79/comments"):
+                posted_comments.append(body["body"])
+                return 201, {"id": 902}
+            if method == "POST" and path.endswith("/cancel"):
+                self_cancels.append(path)
+                return 202, {}
+            return 200, {}
+
+        with tempfile.TemporaryDirectory() as td:
+            summary_file = Path(td) / "summary.md"
+            rc_sup, sup_flag = render_harbor_check.publish_or_supersede(
+                repo="frontierwork/frontierwork",
+                pr_number=79,
+                head_sha=SHA_1,
+                md=f"{render_harbor_check.RUBRIC_MARKER}\nSTALE FAIL 7/8\n",
+                passed_n=7,
+                failed_n=1,
+                token="tok",
+                run_id="52151548864",
+                summary_path=str(summary_file),
+                api_fn=render_api_superseded,
+            )
+            self.assertEqual(rc_sup, 0)
+            self.assertTrue(sup_flag)
+            self.assertEqual(posted_comments, [])
+            self.assertEqual(self_cancels, ["repos/frontierwork/frontierwork/actions/runs/52151548864/cancel"])
+            self.assertIn("Superseded Rubric Review", summary_file.read_text(encoding="utf-8"))
+
+        gate_src = (REPO_ROOT / "scripts" / "ci" / "pr_review_gate.py").read_text(encoding="utf-8")
+        self.assertNotIn("upsert_sticky_comment(repo, pr_number, RUBRIC_MARKER, placeholder", gate_src)
+        self.assertIn('"head_short": head_sha[:7]', gate_src)
+
+    def test_draft_overview_defers_comment_post_and_sticky_comment_skips_noop_patch(self):
+        comments: list[dict] = []
+        patches: list[dict] = []
+        posts: list[dict] = []
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and "/pulls/80/files" in path:
+                return 200, [{"filename": "tasks/demo-task/task.toml", "status": "added"}]
+            if method == "GET" and path.endswith("/issues/72"):
+                return 200, {"number": 72, "labels": [{"name": "task-proposal"}]}
+            if method == "GET" and path.endswith("/issues/80"):
+                return 200, {"labels": [{"name": "new task"}]}
+            if method == "GET" and path.endswith("/issues/80/comments?per_page=100"):
+                return 200, list(comments)
+            if method == "POST" and path.endswith("/issues/80/comments"):
+                item = {"id": 700 + len(comments), "body": body["body"]}
+                comments.append(item)
+                posts.append(item)
+                return 201, item
+            if method == "PATCH" and "/issues/comments/" in path:
+                comments[0]["body"] = body["body"]
+                patches.append(dict(body))
+                return 200, comments[0]
+            if "/actions/workflows/pr-rubric-review.yml/runs" in path:
+                return 200, {"workflow_runs": []}
+            return 404, {"message": "Not Found"}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            pr_overview._process_pr(
+                "frontierwork/frontierwork",
+                {"number": 80, "state": "open", "draft": True, "body": "Proposal: #72", "head": {"sha": SHA_1}},
+                action="workflow_run",
+                token="tok",
+                hf_token="",
+                api_fn=fake_api,
+                base_root=base,
+            )
+            self.assertEqual(posts, [])
+            self.assertEqual(patches, [])
+
+            pr_overview._process_pr(
+                "frontierwork/frontierwork",
+                {"number": 80, "state": "open", "draft": False, "body": "Proposal: #72", "head": {"sha": SHA_1}},
+                action="workflow_run",
+                token="tok",
+                hf_token="",
+                api_fn=fake_api,
+                base_root=base,
+            )
+            self.assertEqual(len(posts), 1)
+            self.assertEqual(patches, [])
+
+            pr_overview._process_pr(
+                "frontierwork/frontierwork",
+                {"number": 80, "state": "open", "draft": False, "body": "Proposal: #72", "head": {"sha": SHA_1}},
+                action="workflow_run",
+                token="tok",
+                hf_token="",
+                api_fn=fake_api,
+                base_root=base,
+            )
+            self.assertEqual(len(posts), 1)
+            self.assertEqual(patches, [])
+
+            pr_overview._process_pr(
+                "frontierwork/frontierwork",
+                {"number": 80, "state": "open", "draft": False, "body": "Proposal: #72", "head": {"sha": SHA_2}},
+                action="workflow_run",
+                token="tok",
+                hf_token="",
+                api_fn=fake_api,
+                base_root=base,
+            )
+            self.assertEqual(len(posts), 1)
+            self.assertEqual(len(patches), 1)
+
+    def test_all_workflows_forbid_pull_request_target_and_review_labels_handles_proposal_gate(self):
+        wf_dir = REPO_ROOT / ".github" / "workflows"
+        wf_names: set[str] = set()
+        wf_texts: dict[str, str] = {}
+        for path in sorted(wf_dir.glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            wf_texts[path.name] = text
+            self.assertNotIn("pull_request_target", text, f"{path.name} must not use pull_request_target")
+            for line in text.splitlines():
+                if line.startswith("name:"):
+                    wf_names.add(line.split(":", 1)[1].strip().strip('"').strip("'"))
+                    break
+
+        for name, text in wf_texts.items():
+            in_workflows = False
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped == "workflows:":
+                    in_workflows = True
+                    continue
+                if in_workflows:
+                    if stripped.startswith("- "):
+                        ref = stripped[2:].strip().strip('"').strip("'")
+                        self.assertIn(ref, wf_names, f"{name} references unknown workflow_run target {ref!r}")
+                    elif stripped and not stripped.startswith("-"):
+                        in_workflows = False
+
+        labels = ["new task", "waiting on reviewer"]
+
+        def fake_api(path, token, method="GET", body=None):
+            if method == "GET" and path.endswith("/issues/79"):
+                return 200, {"labels": [{"name": n} for n in labels]}
+            if method == "DELETE" and "/issues/79/labels/" in path:
+                lbl = path.rsplit("/", 1)[-1].replace("%20", " ")
+                if lbl in labels:
+                    labels.remove(lbl)
+                return 200, {}
+            if method == "POST" and path.endswith("/issues/79/labels"):
+                labels.extend(body["labels"])
+                return 200, {}
+            if method == "GET" and path.endswith("/issues/73"):
+                return 200, {"number": 73, "labels": [{"name": "task-proposal"}]}
+            return 200, {}
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"name": "Proposal Gate", "conclusion": "cancelled", "head_sha": SHA_1}},
+            "tok",
+            api_fn=fake_api,
+            list_files_fn=lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}],
+            resolve_prs_fn=lambda r, wf, t: [{"number": 79, "state": "open", "draft": False, "body": "Proposal: #73", "head": {"sha": SHA_1}, "labels": [{"name": "waiting on reviewer"}]}],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on reviewer"])
+
+        review_labels.process_event(
+            "frontierwork/frontierwork",
+            "workflow_run",
+            {"workflow_run": {"name": "Proposal Gate", "conclusion": "success", "head_sha": SHA_1}},
+            "tok",
+            api_fn=fake_api,
+            list_files_fn=lambda r, n, t: [{"filename": "tasks/demo-task/task.toml", "status": "added"}],
+            resolve_prs_fn=lambda r, wf, t: [{"number": 79, "state": "open", "draft": False, "body": "Proposal: #73", "head": {"sha": SHA_1}, "labels": [{"name": "waiting on reviewer"}]}],
+            existing_tasks_fn=set,
+        )
+        self.assertEqual(labels, ["new task", "waiting on author"])
 
 
 if __name__ == "__main__":
