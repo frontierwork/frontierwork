@@ -3,19 +3,41 @@ name: Land Gate
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  workflow_run:
+    workflows:
+      - Proposal Gate
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to evaluate proposal-gate and land-gate checks
+        required: true
+        type: string
+      strict:
+        description: Fail workflow when land-gate is not yet ready (used by /land)
+        required: false
+        default: false
+        type: boolean
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 concurrency:
-  group: land-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: >-
+    ${{ github.event_name == 'pull_request'
+        && format('land-gate-pr-{0}', github.event.pull_request.number)
+        || (github.event_name == 'workflow_dispatch'
+            && format('pr-gates-dispatch-{0}', github.event.inputs.pr_number || github.run_id)
+            || format('pr-gates-{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch)) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   land-gate:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,3 +51,32 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python3 -B scripts/ci/land_gate.py
+
+  publish-gates:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Evaluate and publish proposal-gate check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -B scripts/ci/proposal_gate.py --publish-check
+      - name: Evaluate and publish land-gate check
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 -B scripts/ci/land_gate.py --publish-check

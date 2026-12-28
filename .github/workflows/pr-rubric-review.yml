@@ -1,5 +1,12 @@
 name: Task Implementation Rubric Review
 
+run-name: >-
+  ${{ github.event_name == 'issue_comment'
+      && (github.event.issue.pull_request
+          && format('Task Implementation Rubric Review (PR #{0})', github.event.issue.number)
+          || format('Task Implementation Rubric Review (issue #{0} noop)', github.event.issue.number))
+      || format('Task Implementation Rubric Review (PR #{0})', github.event.inputs.pr_number) }}
+
 on:
   issue_comment:
     types: [created]
@@ -48,6 +55,7 @@ jobs:
       should_run: ${{ steps.check.outputs.should_run }}
       pr_number: ${{ steps.check.outputs.pr_number }}
       head_sha: ${{ steps.check.outputs.head_sha }}
+      head_short: ${{ steps.check.outputs.head_short }}
       task_path: ${{ steps.check.outputs.task_path }}
       agent: ${{ steps.check.outputs.agent }}
       model: ${{ steps.check.outputs.model }}
@@ -70,6 +78,7 @@ jobs:
         run: python3 -B scripts/ci/pr_review_gate.py
 
   review:
+    name: review PR #${{ needs.gate.outputs.pr_number }} @ ${{ needs.gate.outputs.head_short }}
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
@@ -78,6 +87,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,12 +105,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify PR head is still current
+        id: fresh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          EXPECTED_SHA: ${{ needs.gate.outputs.head_sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 -B - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("base/scripts/ci").resolve()))
+          import common, render_harbor_check
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          pr_number = int(os.environ["PR_NUMBER"])
+          expected_sha = os.environ["EXPECTED_SHA"].strip()
+          checked_sha = subprocess.check_output(["git", "-C", "pr", "rev-parse", "HEAD"], text=True).strip()
+          is_current, state, latest_sha = render_harbor_check.check_pr_head_current(repo, pr_number, expected_sha, token)
+          stale = (not is_current) or (bool(expected_sha) and checked_sha != expected_sha)
+          out_path = os.environ.get("GITHUB_OUTPUT", "")
+          if out_path:
+              with Path(out_path).open("a", encoding="utf-8") as fh:
+                  fh.write(f"stale={'true' if stale else 'false'}\n")
+          if stale:
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(
+                          f"### Superseded Rubric Review — PR #{pr_number}\n\n"
+                          f"Skipping Harbor run: target `{expected_sha[:7]}` is superseded (checkout `{checked_sha[:7]}`, PR `{state}` @ `{latest_sha[:7]}`).\n"
+                      )
+              common.cancel_workflow_run(repo, os.environ["RUN_ID"], token)
+          PY
       - uses: astral-sh/setup-uv@v4
+        if: steps.fresh.outputs.stale != 'true'
       - name: Install Harbor
+        if: steps.fresh.outputs.stale != 'true'
         env:
           HARBOR_VERSION: ${{ needs.gate.outputs.harbor_version }}
         run: uv tool install "harbor==${HARBOR_VERSION}"
       - name: Run Harbor rubric check
+        if: steps.fresh.outputs.stale != 'true'
         env:
           FW_PR_API_KEY: ${{ secrets.FW_PR_API_KEY }}
           FW_PR_BASE_URL: ${{ secrets.FW_PR_BASE_URL }}
@@ -126,7 +173,7 @@ jobs:
           --effort "${REVIEW_EFFORT}"
           --trace-out trace.log
       - name: Render and post rubric review
-        if: always()
+        if: always() && steps.fresh.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FW_PR_API_KEY: ${{ secrets.FW_PR_API_KEY }}
@@ -145,6 +192,7 @@ jobs:
           REVIEW_EFFORT: ${{ needs.gate.outputs.effort }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
         run: >-
           python3 -B base/scripts/ci/render_harbor_check.py
           --jobs-dir check-jobs
@@ -155,4 +203,5 @@ jobs:
           --effort "${REVIEW_EFFORT}"
           --trace trace.log
           --run-url "${RUN_URL}"
+          --run-id "${RUN_ID}"
           --post-pr "${PR_NUMBER}"

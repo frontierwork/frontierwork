@@ -11,7 +11,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import scrub_secrets, upsert_sticky_comment
+from common import cancel_workflow_run, gh_api, scrub_secrets, upsert_sticky_comment
 
 RUBRIC_MARKER = "<!-- frontierwork-pr-rubric-review -->"
 
@@ -154,6 +154,87 @@ def render_markdown(
     return "\n".join(lines).strip() + "\n", len(passed), len(failed)
 
 
+def check_pr_head_current(
+    repo: str,
+    pr_number: int,
+    expected_sha: str,
+    token: str,
+    *,
+    api_fn=gh_api,
+) -> tuple[bool, str, str]:
+    if not repo or pr_number <= 0 or not expected_sha or not token:
+        return True, "unknown", expected_sha
+    code, pr = api_fn(f"repos/{repo}/pulls/{pr_number}", token)
+    if code != 200 or not isinstance(pr, dict):
+        return True, "unknown", expected_sha
+    state = str(pr.get("state") or "open").lower()
+    latest_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+    if state != "open":
+        return False, state, latest_sha
+    if latest_sha and latest_sha != expected_sha:
+        return False, state, latest_sha
+    return True, state, latest_sha or expected_sha
+
+
+def publish_or_supersede(
+    *,
+    repo: str,
+    pr_number: int,
+    head_sha: str,
+    md: str,
+    passed_n: int,
+    failed_n: int,
+    token: str,
+    run_id: str = "",
+    summary_path: str = "",
+    api_fn=gh_api,
+) -> tuple[int, bool]:
+    if pr_number > 0 and token and repo and head_sha:
+        is_current, pr_state, latest_sha = check_pr_head_current(
+            repo, pr_number, head_sha, token, api_fn=api_fn
+        )
+        if not is_current:
+            note_lines = [
+                f"### Superseded Rubric Review — PR #{pr_number}",
+                "",
+                f"- **Reviewed Commit**: `{head_sha[:7]}` ({passed_n} passed, {failed_n} failed)",
+                f"- **Current PR State**: `{pr_state}` at `{latest_sha[:7] if latest_sha else 'unknown'}`",
+                "- **Action**: Preserved existing sticky PR comment without overwriting and requested workflow cancellation.",
+            ]
+            if summary_path:
+                with Path(summary_path).open("a", encoding="utf-8") as handle:
+                    handle.write("\n".join(note_lines) + "\n")
+            if run_id:
+                cancel_workflow_run(repo, run_id, token, api_fn=api_fn)
+            print(
+                json.dumps(
+                    {
+                        "passed": passed_n,
+                        "failed": failed_n,
+                        "superseded": True,
+                        "current_state": pr_state,
+                        "current_sha": latest_sha,
+                    },
+                    sort_keys=True,
+                ),
+                file=sys.stderr,
+            )
+            return 0, True
+
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write(md + "\n")
+
+    if pr_number > 0:
+        if token and repo:
+            upsert_sticky_comment(repo, pr_number, RUBRIC_MARKER, md, token, api_fn=api_fn)
+    else:
+        print(md)
+
+    print(json.dumps({"passed": passed_n, "failed": failed_n, "superseded": False}, sort_keys=True), file=sys.stderr)
+    return (0 if failed_n == 0 else 1), False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="render_harbor_check.py")
     parser.add_argument("--jobs-dir", required=True)
@@ -164,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--effort", default="")
     parser.add_argument("--trace", default="")
     parser.add_argument("--run-url", default="")
+    parser.add_argument("--run-id", default="")
     parser.add_argument("--post-pr", type=int, default=0)
     parser.add_argument("--summary-file", default="")
     args = parser.parse_args(argv)
@@ -215,20 +297,21 @@ def main(argv: list[str] | None = None) -> int:
     md = scrub_secrets(md, secrets_to_scrub)
 
     summary_path = args.summary_file or os.environ.get("GITHUB_STEP_SUMMARY", "")
-    if summary_path:
-        with Path(summary_path).open("a", encoding="utf-8") as handle:
-            handle.write(md + "\n")
-
-    if args.post_pr > 0:
-        token = os.environ.get("GH_TOKEN", "").strip()
-        repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-        if token and repo:
-            upsert_sticky_comment(repo, args.post_pr, RUBRIC_MARKER, md, token)
-    else:
-        print(md)
-
-    print(json.dumps({"passed": passed_n, "failed": failed_n}, sort_keys=True), file=sys.stderr)
-    return 0 if failed_n == 0 else 1
+    token = os.environ.get("GH_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    run_id = args.run_id.strip() or os.environ.get("GITHUB_RUN_ID", "").strip()
+    rc, _ = publish_or_supersede(
+        repo=repo,
+        pr_number=args.post_pr,
+        head_sha=args.head_sha,
+        md=md,
+        passed_n=passed_n,
+        failed_n=failed_n,
+        token=token,
+        run_id=run_id,
+        summary_path=summary_path,
+    )
+    return rc
 
 
 if __name__ == "__main__":

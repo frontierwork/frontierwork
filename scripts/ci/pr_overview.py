@@ -17,7 +17,15 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import STATE_LABELS, USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_blocks, upsert_sticky_comment
+from common import (
+    STATE_LABELS,
+    USER_AGENT,
+    cancel_stale_rubric_runs,
+    gh_api,
+    resolve_workflow_run_prs,
+    strip_markdown_blocks,
+    upsert_sticky_comment,
+)
 
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
@@ -461,6 +469,7 @@ def _inspect_task(
     *,
     is_sibling: bool = False,
     task_root: str = "tasks",
+    api_fn=None,
 ) -> dict:
     task_path = f"{task_root}/{task_id}"
     row = {
@@ -479,7 +488,7 @@ def _inspect_task(
         "data_status": f"⚠️ Missing `data.json` — run `python3 -m frontierwork save {task_path}` and open an HF PR via `skills/sync-data/sync.py push`",
         "has_data_json": False,
     }
-    toml_text = _fetch_file(repo, f"{task_path}/task.toml", head_sha, gh_token)
+    toml_text = _fetch_file(repo, f"{task_path}/task.toml", head_sha, gh_token, api_fn=api_fn)
     if toml_text:
         try:
             cfg = tomllib.loads(toml_text)
@@ -494,7 +503,7 @@ def _inspect_task(
         except Exception:
             row["field"] = "⚠️ parse error"
 
-    constraints_text = _fetch_file(repo, f"{task_path}/tests/constraints.toml", head_sha, gh_token)
+    constraints_text = _fetch_file(repo, f"{task_path}/tests/constraints.toml", head_sha, gh_token, api_fn=api_fn)
     if constraints_text:
         try:
             cdata = tomllib.loads(constraints_text)
@@ -506,7 +515,7 @@ def _inspect_task(
         except Exception:
             row["constraints"] = "⚠️ parse error"
 
-    admit_text = _fetch_file(repo, f"{task_path}/admission.json", head_sha, gh_token)
+    admit_text = _fetch_file(repo, f"{task_path}/admission.json", head_sha, gh_token, api_fn=api_fn)
     if admit_text:
         try:
             admit = json.loads(admit_text)
@@ -518,7 +527,7 @@ def _inspect_task(
         except Exception:
             row["admission"] = "⚠️ parse error"
 
-    data_text = _fetch_file(repo, f"{task_path}/data.json", head_sha, gh_token)
+    data_text = _fetch_file(repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=api_fn)
     if data_text:
         row["has_data_json"] = True
         try:
@@ -535,49 +544,74 @@ def _inspect_task(
     return row
 
 
-def _set_waiting_label(repo: str, pr_number: int, target: str, token: str) -> None:
-    code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+def _write_summary(lines: list[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines).rstrip() + "\n")
+
+
+def _set_waiting_label(repo: str, pr_number: int, target: str, token: str, *, api_fn=None) -> None:
+    call = api_fn or gh_api
+    code, issue = call(f"repos/{repo}/issues/{pr_number}", token)
     current = set()
     if code == 200 and isinstance(issue, dict):
         current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
     for name in STATE_LABELS:
         if name != target and name in current:
-            gh_api(
+            call(
                 f"repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(name, safe='')}",
                 token,
                 method="DELETE",
             )
     if target not in current:
-        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
+        call(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
 
 
-def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) -> None:
+def _process_pr(
+    repo: str,
+    pr: dict,
+    *,
+    action: str,
+    token: str,
+    hf_token: str,
+    api_fn=None,
+    base_root: Path = REPO_ROOT,
+) -> None:
+    call = api_fn or gh_api
     pr_number = int(pr["number"])
     head_sha = str((pr.get("head") or {}).get("sha") or "")
     pr_body = str(pr.get("body") or "")
+    pr_open = str(pr.get("state") or "open").lower() == "open"
+    is_draft = bool(pr.get("draft"))
 
-    files = _list_pr_files(repo, pr_number, token)
-    existing = existing_tasks_on_base(REPO_ROOT)
+    if pr_open and head_sha:
+        try:
+            cancel_stale_rubric_runs(repo, pr_number, head_sha, token, api_fn=call)
+        except Exception:
+            pass
+
+    files = _list_pr_files(repo, pr_number, token, api_fn=call)
+    existing = existing_tasks_on_base(base_root)
     task_ids, pr_kind, labels = classify_pr(files, existing_tasks=existing)
     if labels:
-        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
+        call(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
     if not task_ids:
         return
 
-    proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token)
-    pr_open = str(pr.get("state") or "open").lower() == "open"
-    if pr_kind == "new task" and pr_open and not pr.get("draft"):
+    proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token, api_fn=call)
+    if pr_kind == "new task" and pr_open and not is_draft:
         if not proposal_ok:
-            _set_waiting_label(repo, pr_number, "waiting on author", token)
+            _set_waiting_label(repo, pr_number, "waiting on author", token, api_fn=call)
         else:
-            code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+            code, issue = call(f"repos/{repo}/issues/{pr_number}", token)
             current = set()
             if code == 200 and isinstance(issue, dict):
                 current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
             if not (current & {"waiting on provider", "ready"}) and (
                 action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})
             ):
-                _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
+                _set_waiting_label(repo, pr_number, "waiting on reviewer", token, api_fn=call)
     if pr_kind == "new task":
         new_task_ids, sibling_task_ids, _ = split_new_and_sibling_tasks(files, task_ids, existing)
         ordered_ids = new_task_ids + sibling_task_ids
@@ -596,6 +630,7 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
             hf_token,
             is_sibling=(tid in sibling_set),
             task_root=roots.get(tid, "tasks"),
+            api_fn=call,
         )
         for tid in ordered_ids[:5]
     ]
@@ -606,7 +641,16 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
         task_rows=task_rows,
         proposal_ok=proposal_ok,
     )
-    upsert_sticky_comment(repo, pr_number, OVERVIEW_MARKER, body, token)
+    _write_summary([body])
+    upsert_sticky_comment(
+        repo,
+        pr_number,
+        OVERVIEW_MARKER,
+        body,
+        token,
+        api_fn=call,
+        create_if_missing=(not is_draft),
+    )
 
 
 def main() -> int:
@@ -621,6 +665,8 @@ def main() -> int:
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
     if event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
+        if str(wf.get("conclusion") or "").lower() == "cancelled":
+            return 0
         for pr in resolve_workflow_run_prs(repo, wf, token):
             _process_pr(repo, pr, action="workflow_run", token=token, hf_token=hf_token)
         return 0

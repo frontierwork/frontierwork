@@ -369,6 +369,9 @@ def process_event(
     if event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
         conclusion = str(wf.get("conclusion") or "").lower()
+        if conclusion == "cancelled":
+            return
+        wf_name = str(wf.get("name") or "").strip().lower()
         wf_sha = str(wf.get("head_sha") or "").strip()
         for pr in resolve_prs_fn(repo, wf, token):
             pr_number = int(pr.get("number") or 0)
@@ -394,8 +397,18 @@ def process_event(
                 for lbl in (pr.get("labels") or [])
                 if isinstance(lbl, dict)
             }
+            eff_conclusion = conclusion
+            if wf_name == "proposal gate" and pr_kind == "new task":
+                prop_ok, _ = pr_overview.evaluate_proposal_link(
+                    repo,
+                    str(pr.get("body") or ""),
+                    pr_kind,
+                    token,
+                    api_fn=api_fn,
+                )
+                eff_conclusion = "success" if prop_ok else "failure"
             if not task_ids:
-                if conclusion in ("failure", "timed_out"):
+                if eff_conclusion in ("failure", "timed_out"):
                     labels_now = current or _current_labels(repo, pr_number, token, api_fn=api_fn)
                     if labels_now & {"waiting on provider", "ready"}:
                         _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
@@ -403,9 +416,9 @@ def process_event(
             if pr.get("draft"):
                 _set_state_label(repo, pr_number, None, token, api_fn=api_fn)
                 continue
-            if conclusion in ("failure", "timed_out"):
+            if eff_conclusion in ("failure", "timed_out"):
                 _set_state_label(repo, pr_number, "waiting on author", token, api_fn=api_fn)
-            elif conclusion == "success":
+            elif eff_conclusion == "success":
                 if pr_kind == "new task" and pr_head_sha and (current & {"waiting on provider", "ready"}):
                     confirmed = find_provider_confirmation(
                         repo,
