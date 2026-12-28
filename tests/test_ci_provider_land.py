@@ -1807,6 +1807,7 @@ class LandGateTest(unittest.TestCase):
 
     def test_workflow_permissions_and_review_labels_exclusion(self):
         wf_text = (REPO_ROOT / ".github" / "workflows" / "land-gate.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request:", wf_text)
         self.assertIn("persist-credentials: false", wf_text)
         self.assertIn("permissions: {}", wf_text)
         self.assertIn("contents: read", wf_text)
@@ -1814,10 +1815,16 @@ class LandGateTest(unittest.TestCase):
         self.assertIn("checks: write", wf_text)
         self.assertIn("workflow_run:", wf_text)
         self.assertIn("workflow_dispatch:", wf_text)
+        self.assertIn("proposal_gate.py --publish-check", wf_text)
+        self.assertIn("land_gate.py --publish-check", wf_text)
         self.assertIn("HF_TOKEN: ${{ secrets.HF_TOKEN }}", wf_text)
 
         prop_wf = (REPO_ROOT / ".github" / "workflows" / "proposal-gate.yml").read_text(encoding="utf-8")
         self.assertNotIn(": write", prop_wf)
+        self.assertIn("ready_for_review", prop_wf)
+        self.assertIn("converted_to_draft", prop_wf)
+        self.assertIn("gate-trigger:", prop_wf)
+        self.assertNotIn("  proposal-gate:", prop_wf)
 
         review_wf = (REPO_ROOT / ".github" / "workflows" / "review-labels.yml").read_text(encoding="utf-8")
         self.assertNotIn("Land Gate", review_wf)

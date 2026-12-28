@@ -1,8 +1,6 @@
 name: Land Gate
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
   workflow_run:
     workflows:
       - Proposal Gate
@@ -23,39 +21,16 @@ permissions: {}
 
 concurrency:
   group: >-
-    ${{ github.event_name == 'pull_request'
-        && format('land-gate-pr-{0}', github.event.pull_request.number)
-        || (github.event_name == 'workflow_dispatch'
-            && format('pr-gates-dispatch-{0}', github.event.inputs.pr_number || github.run_id)
-            || format('pr-gates-{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch)) }}
+    ${{ github.event_name == 'workflow_dispatch'
+        && format('pr-gates-dispatch-{0}', github.event.inputs.pr_number || github.run_id)
+        || format('pr-gates-{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  land-gate:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.base_ref }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Enforce release (admitted or lite) and HF main parity for new task PRs
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python3 -B scripts/ci/land_gate.py
-
   publish-gates:
     if: >-
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
