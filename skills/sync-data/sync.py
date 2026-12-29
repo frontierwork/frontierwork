@@ -497,7 +497,7 @@ def _preflight_upload_targets(targets: list[tuple[str, str]], *, staging: bool, 
             if len(arcs) > 1:
                 die(f"refusing dual-tier upload to identical repo {repo_id!r}; use --staging-repo for single-repo staging")
     for archive_name, repo_id in targets:
-        if not staging and archive_name == data_mod.RUNTIME_ARCHIVE and repo_id in official_ad:
+        if archive_name == data_mod.RUNTIME_ARCHIVE and repo_id in official_ad:
             die(f"refusing to upload runtime payload to reference repository {repo_id!r}")
         is_restricted = (archive_name == data_mod.ADMIT_ARCHIVE) or (staging and any(a == data_mod.ADMIT_ARCHIVE for a, _ in targets))
         if not is_restricted:

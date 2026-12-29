@@ -274,8 +274,25 @@ def process_confirm_event(
 
     hf_binding = ""
     eff_hf_token = (os.environ.get("HF_TOKEN", "") if hf_token is None else hf_token).strip()
+    pr_lists_data = any(
+        str(item.get("filename") or "") == f"{task_path}/data.json"
+        for item in (files or [])
+    )
     if task_id and task_path and head_sha:
-        data_text = pr_overview._fetch_file(repo, f"{task_path}/data.json", head_sha, token, api_fn=api_fn)
+        d_status, data_text, d_err = pr_overview._fetch_file_strict(
+            repo, f"{task_path}/data.json", head_sha, token, api_fn=api_fn
+        )
+        if d_status == "error" or (d_status == "missing" and pr_lists_data):
+            _react(repo, comment_id, "confused", token, api_fn=api_fn)
+            reason_msg = d_err or f"`{task_path}/data.json` is missing or was removed at `{head_sha[:7]}`."
+            post_canary_comment(
+                repo,
+                pr_number,
+                f"### Provider Confirmation Blocked\n\nCould not read `{task_path}/data.json`: {reason_msg}\n",
+                token,
+                api_fn=api_fn,
+            )
+            return 0
         if data_text:
             try:
                 dobj = json.loads(data_text)
@@ -291,7 +308,7 @@ def process_confirm_event(
                 return 0
             if eff_hf_token:
                 ok_hf, msg_hf, hf_meta = pr_overview.verify_hf_dual_manifests(
-                    task_id, dobj, pr_body, eff_hf_token, opener=hf_opener
+                    task_id, dobj, pr_body, eff_hf_token, verify_blobs=True, opener=hf_opener
                 )
                 hf_binding = str(hf_meta.get("binding") or "") if ok_hf else ""
                 if not ok_hf or not hf_binding:

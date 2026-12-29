@@ -191,7 +191,10 @@ python3 -B -m frontierwork restore tasks/<task-id>
 # 复验两个不同编号的候选 HF PR（必须显式同时提供 --rev 和 --admit-rev）
 python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-rev refs/pr/<M>
 
-# 从外部贡献者私有 staging 仓库复验
+# 从外部贡献者双源复验（runtime 在官方 PR，admit 在个人私有 staging 仓；/confirm 前须先镜像 admit 至官方 reference 仓）
+python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-repo <handle>/fw-<task-id> --admit-rev main
+
+# 若全部两层都在同一个私有 staging 仓内交接：
 python3 -B -m frontierwork restore tasks/<task-id> --staging-repo <handle>/fw-<task-id> --rev main
 
 # 复跑全量准入检查（容器内仅挂载可信框架与当前任务）

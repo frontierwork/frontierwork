@@ -150,7 +150,8 @@ def _notify_provider_signoff(
         api_fn=api_fn,
         is_land_maintainer_fn=is_land_maintainer_fn,
     )
-    if already_confirmed:
+    refs_check = pr_overview.parse_hf_references(pr_body)
+    if already_confirmed and not (refs_check.get("mode") == "dual" and not already_confirmed.get("hf_binding")):
         _set_state_label(repo, pr_number, "ready", token, api_fn=api_fn)
         return
 

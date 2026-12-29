@@ -52,19 +52,28 @@ HF_DISCUSSION_URL_RE = re.compile(r"https://huggingface\.co/datasets/([A-Za-z0-9
 HF_REPO_RE = re.compile(r"(?:--repo\s+|dataset[^:\n]*:\s*`?|https://huggingface\.co/datasets/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 
 
-def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> str | None:
+def _fetch_file_strict(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> tuple[str, str | None, str]:
     call = api_fn or gh_api
     encoded = urllib.parse.quote(path, safe="/")
     code, data = call(f"repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(ref)}", token)
+    if code == 404:
+        return "missing", None, ""
     if code != 200 or not isinstance(data, dict):
-        return None
+        return "error", None, f"GitHub API HTTP {code} fetching `{path}` at `{ref[:7]}`"
+    if not data:
+        return "missing", None, ""
     content = data.get("content")
     if not isinstance(content, str):
-        return None
+        return "error", None, f"Missing base64 content for `{path}` at `{ref[:7]}`"
     try:
-        return base64.b64decode(content).decode("utf-8", errors="replace")
-    except Exception:
-        return None
+        return "ok", base64.b64decode(content).decode("utf-8", errors="replace"), ""
+    except Exception as exc:
+        return "error", None, f"Failed to decode `{path}` ({type(exc).__name__})"
+
+
+def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> str | None:
+    status, text, _ = _fetch_file_strict(repo, path, ref, token, api_fn=api_fn)
+    return text if status == "ok" else None
 
 
 def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
@@ -435,12 +444,56 @@ def _validate_manifest_archives(remote: dict, expected_parts: dict, *, tier: str
             return f"missing archive entry `{arc}`"
         if not SHA256_RE.match(str(meta.get("sha256") or "")):
             return f"missing or invalid sha256 for `{arc}`"
-        if int(meta.get("bytes") or 0) <= 0:
+        raw_bytes = meta.get("bytes")
+        if not isinstance(raw_bytes, int) or isinstance(raw_bytes, bool) or raw_bytes <= 0:
             return f"missing or non-positive bytes for `{arc}`"
         declared = meta.get("parts")
         if not isinstance(declared, list) or sorted(declared) != exp_parts:
             return f"archive `{arc}` parts `{declared}` do not match expected `{exp_parts}`"
     return ""
+
+
+def _verify_hf_archive_blobs(
+    task_id: str,
+    remote: dict,
+    expected_parts: dict,
+    hf_repo: str,
+    hf_rev: str,
+    hf_token: str,
+    *,
+    opener=None,
+) -> tuple[bool, str]:
+    archives = remote.get("archives") or {}
+    needed = []
+    if any(rel in RUNTIME_PARTS for rel in expected_parts):
+        needed.append("runtime.tar.zst")
+    if any(rel not in RUNTIME_PARTS for rel in expected_parts):
+        needed.append("admit.tar.zst")
+    open_fn = opener if opener is not None else urllib.request.urlopen
+    headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache"}
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    for arc in needed:
+        expected_bytes = int((archives.get(arc) or {}).get("bytes") or 0)
+        url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/{arc}"
+        req = urllib.request.Request(url, headers=headers, method="HEAD")
+        try:
+            with open_fn(req, timeout=20) as resp:
+                status = getattr(resp, "status", 200)
+                if status != 200:
+                    return False, f"❌ Archive `{arc}` returned HTTP {status} at `{hf_repo}` @ `{hf_rev}`"
+                resp_headers = getattr(resp, "headers", None) or {}
+                cl = resp_headers.get("Content-Length") if hasattr(resp_headers, "get") else None
+                if cl is not None and str(cl).isdigit() and int(cl) != expected_bytes:
+                    return (
+                        False,
+                        f"❌ Archive `{arc}` byte size mismatch at `{hf_repo}` @ `{hf_rev}` ({int(cl)} != {expected_bytes})",
+                    )
+        except urllib.error.HTTPError as exc:
+            return False, f"❌ Archive `{arc}` not accessible at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code})"
+        except Exception as exc:
+            return False, f"❌ Could not verify archive `{arc}` at `{hf_repo}` @ `{hf_rev}` ({type(exc).__name__})"
+    return True, ""
 
 
 def verify_hf_manifest(
@@ -451,6 +504,7 @@ def verify_hf_manifest(
     hf_token: str,
     *,
     tier: str = "both",
+    verify_blobs: bool = False,
     opener=None,
 ) -> tuple[bool, str, dict | None]:
     url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/manifest.json"
@@ -521,6 +575,12 @@ def verify_hf_manifest(
     arc_err = _validate_manifest_archives(remote, expected_parts, tier=tier)
     if arc_err:
         return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}` ({arc_err})", remote
+    if verify_blobs:
+        blob_ok, blob_err = _verify_hf_archive_blobs(
+            task_id, remote, expected_parts, hf_repo, hf_rev, hf_token, opener=opener
+        )
+        if not blob_ok:
+            return False, blob_err, remote
     archives = remote.get("archives") or {}
     if tier == "runtime":
         rt_mb = (archives.get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
@@ -540,6 +600,7 @@ def verify_hf_dual_manifests(
     hf_token: str,
     *,
     force_main: bool = False,
+    verify_blobs: bool = False,
     opener=None,
 ) -> tuple[bool, str, dict]:
     need_rt, need_ad = required_tiers(data_json)
@@ -550,7 +611,8 @@ def verify_hf_dual_manifests(
         all_ok = True
         if need_rt:
             ok_rt, msg_rt, rt_rem = verify_hf_manifest(
-                task_id, data_json, DEFAULT_HF_REPO, "main", hf_token, tier="runtime", opener=opener
+                task_id, data_json, DEFAULT_HF_REPO, "main", hf_token,
+                tier="runtime", verify_blobs=verify_blobs, opener=opener
             )
             all_ok = all_ok and ok_rt
             msgs.append(msg_rt)
@@ -558,7 +620,8 @@ def verify_hf_dual_manifests(
                 return False, msg_rt, {"mode": "dual" if need_ad else "single", "runtime": None, "admit": None, "binding": ""}
         if need_ad:
             ok_ad, msg_ad, ad_rem = verify_hf_manifest(
-                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token, tier="admit", opener=opener
+                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
             )
             all_ok = all_ok and ok_ad
             msgs.append(msg_ad)
@@ -580,14 +643,16 @@ def verify_hf_dual_manifests(
         if need_rt:
             rt = refs["runtime"]
             ok_rt, msg_rt, rt_rem = verify_hf_manifest(
-                task_id, data_json, rt["repo"], rt["rev"], hf_token, tier="runtime", opener=opener
+                task_id, data_json, rt["repo"], rt["rev"], hf_token,
+                tier="runtime", verify_blobs=verify_blobs, opener=opener
             )
             all_ok = all_ok and ok_rt
             msgs.append(msg_rt)
         if need_ad:
             ad = refs["admit"]
             ok_ad, msg_ad, ad_rem = verify_hf_manifest(
-                task_id, data_json, ad["repo"], ad["rev"], hf_token, tier="admit", opener=opener
+                task_id, data_json, ad["repo"], ad["rev"], hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
             )
             all_ok = all_ok and ok_ad
             msgs.append(msg_ad)
@@ -601,11 +666,13 @@ def verify_hf_dual_manifests(
     rt = refs["runtime"]
     if rt["repo"] == DEFAULT_HF_REPO and need_ad:
         ok_rt, msg_rt, rt_rem = verify_hf_manifest(
-            task_id, data_json, rt["repo"], rt["rev"], hf_token, tier="runtime", opener=opener
+            task_id, data_json, rt["repo"], rt["rev"], hf_token,
+            tier="runtime", verify_blobs=verify_blobs, opener=opener
         )
         if isinstance(rt_rem, dict) and rt_rem.get("tier") == "runtime":
             ok_ad, msg_ad, ad_rem = verify_hf_manifest(
-                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token, tier="admit", opener=opener
+                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
             )
             all_ok = ok_rt and ok_ad
             return all_ok, f"{msg_rt} · {msg_ad}", {
@@ -615,7 +682,8 @@ def verify_hf_dual_manifests(
                 "binding": hf_binding_digest(rt_rem, ad_rem) if all_ok else "",
             }
     ok, msg, rem = verify_hf_manifest(
-        task_id, data_json, rt["repo"], rt["rev"], hf_token, tier="both", opener=opener
+        task_id, data_json, rt["repo"], rt["rev"], hf_token,
+        tier="both", verify_blobs=verify_blobs, opener=opener
     )
     return ok, msg, {
         "mode": "single",

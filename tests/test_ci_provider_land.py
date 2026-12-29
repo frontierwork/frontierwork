@@ -2230,6 +2230,8 @@ class SiblingReadmissionLandTest(unittest.TestCase):
                         {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
                     ]
                 }
+            if method == "GET" and "contents/tasks/zebra-new/data.json" in path:
+                return 200, _b64(json.dumps(SAMPLE_DATA_JSON))
             if method == "GET" and path.endswith("/issues/7"):
                 return 200, {"labels": [{"name": "new task"}, {"name": "waiting on provider"}]}
             if method == "POST" and path.endswith("/issues/7/comments"):

@@ -74,7 +74,9 @@ frontierwork/frontierwork-reference/     # Manual Gated (maintainers, reviewers,
    ```bash
    # Dual-repo candidate PRs (explicitly specify both revisions):
    HF_TOKEN=... python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-rev refs/pr/<M>
-   # Or single private staging repo handoff:
+   # External contributor dual-source handoff (runtime PR + private admit staging; mirror admit before /confirm):
+   HF_TOKEN=... python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-repo <handle>/fw-<task-id> --admit-rev main
+   # Or single private staging repo containing both tiers:
    HF_TOKEN=... python3 -B -m frontierwork restore tasks/<task-id> --staging-repo <handle>/fw-<task-id> --rev main
    python3 -B -m frontierwork admit --docker tasks/<task-id>
    python3 -B -m frontierwork check

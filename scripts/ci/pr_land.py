@@ -311,7 +311,7 @@ def _inspect_single_tier_state(
     opener=None,
 ) -> dict:
     main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
-        task_id, data_json, target_repo, "main", hf_token, tier=tier, opener=opener
+        task_id, data_json, target_repo, "main", hf_token, tier=tier, verify_blobs=True, opener=opener
     )
     if main_ok:
         return {
@@ -325,7 +325,7 @@ def _inspect_single_tier_state(
         }
     if hf_pr_num is not None:
         pr_ok, pr_msg, pr_rem = pr_overview.verify_hf_manifest(
-            task_id, data_json, target_repo, f"refs/pr/{hf_pr_num}", hf_token, tier=tier, opener=opener
+            task_id, data_json, target_repo, f"refs/pr/{hf_pr_num}", hf_token, tier=tier, verify_blobs=True, opener=opener
         )
         if not pr_ok:
             return {
@@ -1064,6 +1064,14 @@ def run_preflight(
         data_task_id = task_id
         data_task_root = source_root
     elif pr_kind == "task fix":
+        removed_data = [
+            str(item.get("filename") or "")
+            for item in files
+            if str(item.get("status") or "") == "removed"
+            and DATA_JSON_PATH_RE.match(str(item.get("filename") or ""))
+        ]
+        if removed_data:
+            items.append((False, "External data (`data.json`)", f"Formal task cannot remove `{removed_data[0]}`"))
         touched_data = [
             (m.group(1), m.group(2))
             for item in files
@@ -1080,8 +1088,20 @@ def run_preflight(
     hf_info = None
     if data_task_id and head_sha:
         data_path = f"{data_task_root}/{data_task_id}/data.json"
-        data_text = read_file(repo, data_path, head_sha, token)
-        if data_text:
+        if fetch_file_fn is not None:
+            data_text = read_file(repo, data_path, head_sha, token)
+            d_status = "ok" if data_text is not None else "missing"
+            d_err = ""
+        else:
+            d_status, data_text, d_err = pr_overview._fetch_file_strict(
+                repo, data_path, head_sha, token, api_fn=api_fn
+            )
+        pr_lists_data = any(str(item.get("filename") or "") == data_path for item in files)
+        if d_status == "error":
+            items.append((False, "External data (`data.json`)", d_err or f"Could not fetch `{data_path}`"))
+        elif d_status == "missing" and pr_lists_data:
+            items.append((False, "External data (`data.json`)", f"`{data_path}` is missing or was removed at `{head_sha[:7]}`"))
+        elif data_text:
             has_data_json = True
             try:
                 data_json = json.loads(data_text)
@@ -1098,7 +1118,7 @@ def run_preflight(
                 items.append((bool(hf_info["ok"]), "HF `manifest.json` parity", hf_info["detail"]))
                 confirmed_hf = str((confirm_info or {}).get("hf_binding") or "")
                 current_hf = str(hf_info.get("hf_binding") or "")
-                if hf_info.get("mode") == "dual" and not confirmed_hf:
+                if pr_kind == "new task" and hf_info.get("mode") == "dual" and not confirmed_hf:
                     items.append((
                         False,
                         "HF confirmation binding",
@@ -1854,7 +1874,22 @@ def execute_land(
                     return 1
                 completed_steps.append(f"Refreshed `{trepo}` dataset metadata (`publish-meta --tier {tname} --direct`).")
 
-            actual_binding = pr_overview.hf_binding_digest(verified_remotes["runtime"], verified_remotes["admit"])
+            final_ok, final_msg, final_meta = pr_overview.verify_hf_dual_manifests(
+                task_id,
+                plan["data_json"],
+                "",
+                hf_write_token,
+                force_main=True,
+                verify_blobs=True,
+                opener=hf_opener,
+            )
+            if not final_ok:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (Final Dual-Repo Main Verification) — PR #{pr_number}",
+                    f"Final dual-repo `main` check failed before GitHub release: {final_msg}",
+                )
+                return 1
+            actual_binding = str(final_meta.get("binding") or "")
             if expected_binding and actual_binding != expected_binding:
                 _post_err(
                     f"`{cmd_label}` Failed at Step 3 (HF Archive Binding Drift) — PR #{pr_number}",

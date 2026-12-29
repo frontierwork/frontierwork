@@ -64,9 +64,10 @@ def _make_sample_task(root: Path, name: str = "demo-task") -> Path:
     return task
 
 
-def _ok_resp(obj):
+def _ok_resp(obj, *, headers: dict | None = None):
     r = io.BytesIO(json.dumps(obj).encode("utf-8"))
     r.status = 200
+    r.headers = headers or {}
     return r
 
 
@@ -250,6 +251,12 @@ class TestSplitReferenceRepo(unittest.TestCase):
             )
         with self.assertRaises(SystemExit):
             sync_mod._preflight_upload_targets(
+                [(data_mod.RUNTIME_ARCHIVE, data_mod.DEFAULT_ADMIT_REPO)],
+                staging=True,
+                create_private=True,
+            )
+        with self.assertRaises(SystemExit):
+            sync_mod._preflight_upload_targets(
                 [(data_mod.RUNTIME_ARCHIVE, "org/same"), (data_mod.ADMIT_ARCHIVE, "org/same")],
                 staging=False,
                 create_private=False,
@@ -383,6 +390,10 @@ class TestSplitReferenceRepo(unittest.TestCase):
                 return _ok_resp(rt_manifest)
             if "frontierwork-reference/resolve/main/demo-task/manifest.json" in url:
                 return _ok_resp(drifted_ad_manifest)
+            if url.endswith("/demo-task/runtime.tar.zst"):
+                return _ok_resp({}, headers={"Content-Length": "1024"})
+            if url.endswith("/demo-task/admit.tar.zst"):
+                return _ok_resp({}, headers={"Content-Length": "2048"})
             if "/api/datasets/frontierwork/frontierwork-data/discussions/23" in url:
                 if req.get_method() == "POST":
                     return _ok_resp({"ok": True})
@@ -534,6 +545,41 @@ class TestSplitReferenceRepo(unittest.TestCase):
         )
         self.assertFalse(res_deleted_data["ok"])
         self.assertIn("removed", res_deleted_data["results"][0]["hf_msg"])
+
+        confirm_503_comments: list[str] = []
+
+        def gh_503(path: str, token: str, *, method: str = "GET", body=None):
+            if "contents/tasks/demo-task/data.json" in path:
+                return 503, {"message": "Service Unavailable"}
+            if method == "POST" and "/comments" in path:
+                confirm_503_comments.append(str((body or {}).get("body") or ""))
+                return 201, {"id": 999}
+            return fake_gh_confirm(path, token, method=method, body=body)
+
+        pr_confirm.process_confirm_event(
+            "frontierwork/frontierwork",
+            confirm_event,
+            "gh-tok",
+            api_fn=gh_503,
+            is_maintainer_fn=lambda _r, login, _t: login == "reviewer1",
+            list_files_fn=lambda _r, _n, _t: [{"filename": "tasks/demo-task/data.json", "status": "added"}],
+            existing_tasks_fn=lambda: set(),
+            hf_token="hf-tok",
+            hf_opener=fake_hf,
+            discord_webhook="",
+        )
+        self.assertTrue(any("Provider Confirmation Blocked" in c for c in confirm_503_comments))
+
+        def hf_missing_blob(req, timeout=20):
+            if req.full_url.endswith(".tar.zst"):
+                raise pr_overview.urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return fake_hf(req, timeout=timeout)
+
+        ok_missing_blob, msg_missing_blob, _ = pr_overview.verify_hf_dual_manifests(
+            "demo-task", data_json, pr_body, "hf-tok", verify_blobs=True, opener=hf_missing_blob
+        )
+        self.assertFalse(ok_missing_blob)
+        self.assertIn("not accessible", msg_missing_blob)
 
 
 if __name__ == "__main__":
