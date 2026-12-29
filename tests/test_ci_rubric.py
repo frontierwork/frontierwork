@@ -337,7 +337,10 @@ class PrToolingTest(unittest.TestCase):
         local_data = {"parts": {"environment/workspace": {"sha256": "a" * 64, "bytes": 1024}}}
         remote_ok = {
             "parts": {"environment/workspace": {"sha256": "a" * 64}},
-            "archives": {"runtime.tar.zst": {"bytes": 1048576}, "admit.tar.zst": {"bytes": 524288}},
+            "archives": {
+                "runtime.tar.zst": {"bytes": 1048576, "sha256": "b" * 64},
+                "admit.tar.zst": {"bytes": 524288, "sha256": "c" * 64},
+            },
         }
         msg = pr_overview.check_hf_manifest(
             "demo-task",
@@ -753,7 +756,7 @@ class ProposalGateTest(unittest.TestCase):
             seen_urls.append(req.full_url)
             return _FakeResp({
                 "parts": {"environment/workspace": {"sha256": "a" * 64}},
-                "archives": {"runtime.tar.zst": {"bytes": 1024}},
+                "archives": {"runtime.tar.zst": {"bytes": 1024, "sha256": "b" * 64}},
             })
 
         hf_msg = pr_overview.check_hf_manifest(

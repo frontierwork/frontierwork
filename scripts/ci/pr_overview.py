@@ -30,6 +30,9 @@ from common import (
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
+DEFAULT_HF_ADMIT_REPO = "frontierwork/frontierwork-reference"
+RUNTIME_PARTS = frozenset({"environment/workspace", "tests/data"})
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 TASK_ROOTS = ("tasks", "lite")
 TASK_PATH_RE = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/")
 SIBLING_READMIT_FILES = frozenset({"environment/Dockerfile", "admission.json"})
@@ -310,6 +313,64 @@ def parse_hf_reference(pr_body: str) -> tuple[str, str, int | None]:
     return hf_repo, hf_rev, pr_num
 
 
+def parse_hf_references(pr_body: str) -> dict:
+    cleaned = strip_markdown_blocks(pr_body or "")
+    rt_ref: dict | None = None
+    ad_ref: dict | None = None
+    for line in cleaned.splitlines():
+        if DEFAULT_HF_ADMIT_REPO in line:
+            m_rev = HF_PR_RE.search(line)
+            m_disc = HF_DISCUSSION_URL_RE.search(line)
+            pr_num = int(m_rev.group(2)) if m_rev else (int(m_disc.group(2)) if m_disc else None)
+            if pr_num is not None:
+                ad_ref = {"repo": DEFAULT_HF_ADMIT_REPO, "rev": f"refs/pr/{pr_num}", "pr_num": pr_num}
+        elif DEFAULT_HF_REPO in line:
+            m_rev = HF_PR_RE.search(line)
+            m_disc = HF_DISCUSSION_URL_RE.search(line)
+            pr_num = int(m_rev.group(2)) if m_rev else (int(m_disc.group(2)) if m_disc else None)
+            if pr_num is not None:
+                rt_ref = {"repo": DEFAULT_HF_REPO, "rev": f"refs/pr/{pr_num}", "pr_num": pr_num}
+    if ad_ref is not None:
+        return {
+            "mode": "dual",
+            "runtime": rt_ref or {"repo": DEFAULT_HF_REPO, "rev": "main", "pr_num": None},
+            "admit": ad_ref,
+        }
+    hf_repo, hf_rev, pr_num = parse_hf_reference(pr_body)
+    return {
+        "mode": "single",
+        "runtime": {"repo": hf_repo, "rev": hf_rev, "pr_num": pr_num},
+        "admit": None,
+    }
+
+
+def required_tiers(data_json: dict) -> tuple[bool, bool]:
+    parts = data_json.get("parts") if isinstance(data_json, dict) else None
+    if not isinstance(parts, dict):
+        return False, False
+    has_rt = any(rel in RUNTIME_PARTS for rel in parts)
+    has_ad = any(rel not in RUNTIME_PARTS for rel in parts)
+    return has_rt, has_ad
+
+
+def hf_binding_digest(runtime_remote: dict | None, admit_remote: dict | None = None) -> str:
+    rt_sha = ""
+    ad_sha = ""
+    if isinstance(runtime_remote, dict):
+        arcs = runtime_remote.get("archives") or {}
+        rt_sha = str(((arcs.get("runtime.tar.zst") or {}).get("sha256")) or "")
+        if admit_remote is None:
+            ad_sha = str(((arcs.get("admit.tar.zst") or {}).get("sha256")) or "")
+    if isinstance(admit_remote, dict):
+        arcs = admit_remote.get("archives") or {}
+        ad_sha = str(((arcs.get("admit.tar.zst") or {}).get("sha256")) or "")
+    if not rt_sha and not ad_sha:
+        return ""
+    if rt_sha and ad_sha:
+        return f"{rt_sha[:16]}:{ad_sha[:16]}"
+    return (rt_sha or ad_sha)[:16]
+
+
 def hf_browse_url(hf_repo: str, hf_rev: str, task_id: str) -> str:
     encoded_rev = urllib.parse.quote(hf_rev, safe="")
     return f"{HF_ENDPOINT}/datasets/{hf_repo}/tree/{encoded_rev}/{task_id}"
@@ -321,6 +382,32 @@ def hf_pr_discussion_url(hf_repo: str, pr_num: int | None) -> str:
     return f"{HF_ENDPOINT}/datasets/{hf_repo}/discussions/{pr_num}"
 
 
+def _validate_manifest_archives(remote: dict, expected_parts: dict, *, tier: str) -> str:
+    archives = remote.get("archives")
+    if not isinstance(archives, dict) or not archives:
+        return "missing non-empty `archives` object"
+    need_rt = any(rel in RUNTIME_PARTS for rel in expected_parts)
+    need_ad = any(rel not in RUNTIME_PARTS for rel in expected_parts)
+    required_arcs = []
+    if need_rt:
+        required_arcs.append("runtime.tar.zst")
+    if need_ad:
+        required_arcs.append("admit.tar.zst")
+    for arc in required_arcs:
+        meta = archives.get(arc)
+        if not isinstance(meta, dict):
+            return f"missing archive entry `{arc}`"
+        if not SHA256_RE.match(str(meta.get("sha256") or "")):
+            return f"missing or invalid sha256 for `{arc}`"
+        if int(meta.get("bytes") or 0) <= 0:
+            return f"missing or non-positive bytes for `{arc}`"
+    if tier == "admit" and remote.get("tier") == "runtime":
+        return "manifest tier is `runtime`, expected `admit`"
+    if tier == "runtime" and remote.get("tier") == "admit":
+        return "manifest tier is `admit`, expected `runtime`"
+    return ""
+
+
 def verify_hf_manifest(
     task_id: str,
     data_json: dict,
@@ -328,6 +415,7 @@ def verify_hf_manifest(
     hf_rev: str,
     hf_token: str,
     *,
+    tier: str = "both",
     opener=None,
 ) -> tuple[bool, str, dict | None]:
     url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/manifest.json"
@@ -359,18 +447,33 @@ def verify_hf_manifest(
         return False, f"❌ Malformed local `data.json` (missing non-empty `parts`)", None
     if not isinstance(remote_parts, dict) or not remote_parts:
         return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}`", None
-    if set(local_parts) != set(remote_parts):
-        missing = sorted(set(local_parts) - set(remote_parts))
-        extra = sorted(set(remote_parts) - set(local_parts))
+    if remote.get("task_id") not in (None, task_id):
+        return False, f"❌ Task ID mismatch at `{hf_repo}` @ `{hf_rev}` (`{remote.get('task_id')}` != `{task_id}`)", remote
+
+    if tier == "runtime":
+        expected_parts = {rel: entry for rel, entry in local_parts.items() if rel in RUNTIME_PARTS}
+    elif tier == "admit":
+        expected_parts = {rel: entry for rel, entry in local_parts.items() if rel not in RUNTIME_PARTS}
+    else:
+        expected_parts = local_parts
+
+    if not expected_parts:
+        return False, f"❌ Local `data.json` has no parts for tier `{tier}`", remote
+
+    legacy_combined_runtime = tier == "runtime" and remote.get("tier") is None
+    if not legacy_combined_runtime and set(expected_parts) != set(remote_parts):
+        missing = sorted(set(expected_parts) - set(remote_parts))
+        extra = sorted(set(remote_parts) - set(expected_parts))
         diff_bits = []
         if missing:
             diff_bits.append("missing: " + ", ".join(missing[:4]))
         if extra:
             diff_bits.append("extra: " + ", ".join(extra[:4]))
         return False, f"❌ Part set mismatch at `{hf_repo}` @ `{hf_rev}` ({'; '.join(diff_bits)})", remote
+
     mismatches = [
         rel
-        for rel, entry in sorted(local_parts.items())
+        for rel, entry in sorted(expected_parts.items())
         if not isinstance(entry, dict)
         or not isinstance(remote_parts.get(rel), dict)
         or remote_parts[rel].get("sha256") != entry.get("sha256")
@@ -378,15 +481,122 @@ def verify_hf_manifest(
     ]
     if mismatches:
         return False, f"❌ SHA-256 mismatch at `{hf_repo}` @ `{hf_rev}` for: {', '.join(mismatches[:4])}", remote
-    archives = remote.get("archives") if isinstance(remote, dict) else {}
-    rt_mb = ((archives or {}).get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
-    ad_mb = ((archives or {}).get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+
+    arc_err = _validate_manifest_archives(remote, expected_parts, tier=tier)
+    if arc_err:
+        return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}` ({arc_err})", remote
+    archives = remote.get("archives") or {}
+    if tier == "runtime":
+        rt_mb = (archives.get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+        return True, f"✅ Verified runtime at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB)", remote
+    if tier == "admit":
+        ad_mb = (archives.get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+        return True, f"✅ Verified reference at `{hf_repo}` @ `{hf_rev}` (`admit` {ad_mb:.1f} MiB)", remote
+    rt_mb = (archives.get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+    ad_mb = (archives.get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
     return True, f"✅ Verified at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB, `admit` {ad_mb:.1f} MiB)", remote
 
 
+def verify_hf_dual_manifests(
+    task_id: str,
+    data_json: dict,
+    pr_body: str,
+    hf_token: str,
+    *,
+    force_main: bool = False,
+    opener=None,
+) -> tuple[bool, str, dict]:
+    need_rt, need_ad = required_tiers(data_json)
+    if force_main:
+        ok_comb, msg_comb, rem_comb = verify_hf_manifest(
+            task_id, data_json, DEFAULT_HF_REPO, "main", hf_token, tier="both", opener=opener
+        )
+        if ok_comb and isinstance(rem_comb, dict) and rem_comb.get("tier") is None:
+            return True, msg_comb, {
+                "mode": "single",
+                "runtime": rem_comb,
+                "admit": None,
+                "binding": hf_binding_digest(rem_comb),
+            }
+        if rem_comb is None and need_rt:
+            return False, msg_comb, {
+                "mode": "single",
+                "runtime": None,
+                "admit": None,
+                "binding": "",
+            }
+        msgs = []
+        rt_rem = rem_comb if isinstance(rem_comb, dict) else None
+        ad_rem = None
+        all_ok = True
+        if need_rt:
+            if isinstance(rem_comb, dict) and rem_comb.get("tier") == "runtime":
+                ok_rt, msg_rt, rt_rem = verify_hf_manifest(
+                    task_id, data_json, DEFAULT_HF_REPO, "main", hf_token, tier="runtime", opener=opener
+                )
+            else:
+                ok_rt, msg_rt = ok_comb, msg_comb
+            all_ok = all_ok and ok_rt
+            msgs.append(msg_rt)
+        if need_ad:
+            ok_ad, msg_ad, ad_rem = verify_hf_manifest(
+                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token, tier="admit", opener=opener
+            )
+            all_ok = all_ok and ok_ad
+            msgs.append(msg_ad)
+        return all_ok, " · ".join(msgs), {
+            "mode": "dual",
+            "runtime": rt_rem,
+            "admit": ad_rem,
+            "binding": hf_binding_digest(rt_rem, ad_rem),
+        }
+
+    refs = parse_hf_references(pr_body)
+    if refs["mode"] == "dual":
+        msgs = []
+        rt_rem = None
+        ad_rem = None
+        all_ok = True
+        if need_rt:
+            rt = refs["runtime"]
+            ok_rt, msg_rt, rt_rem = verify_hf_manifest(
+                task_id, data_json, rt["repo"], rt["rev"], hf_token, tier="runtime", opener=opener
+            )
+            all_ok = all_ok and ok_rt
+            msgs.append(msg_rt)
+        if need_ad:
+            ad = refs["admit"]
+            ok_ad, msg_ad, ad_rem = verify_hf_manifest(
+                task_id, data_json, ad["repo"], ad["rev"], hf_token, tier="admit", opener=opener
+            )
+            all_ok = all_ok and ok_ad
+            msgs.append(msg_ad)
+        return all_ok, " · ".join(msgs), {
+            "mode": "dual",
+            "runtime": rt_rem,
+            "admit": ad_rem,
+            "binding": hf_binding_digest(rt_rem, ad_rem),
+        }
+
+    rt = refs["runtime"]
+    ok, msg, rem = verify_hf_manifest(
+        task_id, data_json, rt["repo"], rt["rev"], hf_token, tier="both", opener=opener
+    )
+    if not ok and isinstance(rem, dict) and rem.get("tier") == "runtime" and need_ad:
+        msg = (
+            f"{msg}; runtime manifest is tiered — pair a Reference HF Pull Request on "
+            f"`{DEFAULT_HF_ADMIT_REPO}` (`refs/pr/<M>`)"
+        )
+    return ok, msg, {
+        "mode": "single",
+        "runtime": rem,
+        "admit": None,
+        "binding": hf_binding_digest(rem) if ok else "",
+    }
+
+
 def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
-    hf_repo, hf_rev, _ = parse_hf_reference(pr_body)
-    _, msg, _ = verify_hf_manifest(task_id, data_json, hf_repo, hf_rev, hf_token, opener=opener)
+    _, msg, _ = verify_hf_dual_manifests(task_id, data_json, pr_body, hf_token, opener=opener)
     return msg
 
 

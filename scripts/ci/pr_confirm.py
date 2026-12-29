@@ -97,8 +97,9 @@ def render_confirm_comment(
     task_id: str = "",
     task_path: str = "",
     proposal_number: int | None = None,
+    hf_binding: str = "",
 ) -> str:
-    marker = format_confirm_marker(head_sha, actor, delegate)
+    marker = format_confirm_marker(head_sha, actor, delegate, hf_binding=hf_binding)
     who = f"@{actor.lstrip('@')}"
     if delegate:
         who = f"{who} (on behalf of **{delegate}**)"
@@ -269,6 +270,21 @@ def process_confirm_event(
         task_id = task_ids[0] if task_ids else ""
     task_path = f"{roots.get(task_id, 'tasks')}/{task_id}" if task_id else ""
 
+    hf_binding = ""
+    hf_tok = os.environ.get("HF_TOKEN", "").strip()
+    if task_id and task_path and head_sha and hf_tok:
+        data_text = pr_overview._fetch_file_at_ref(repo, f"{task_path}/data.json", head_sha, token, api_fn=api_fn)
+        if data_text:
+            try:
+                dobj = json.loads(data_text)
+                ok_hf, _, hf_meta = pr_overview.verify_hf_dual_manifests(
+                    task_id, dobj, pr_body, hf_tok
+                )
+                if ok_hf:
+                    hf_binding = str(hf_meta.get("binding") or "")
+            except Exception:
+                hf_binding = ""
+
     _react(repo, comment_id, "+1", token, api_fn=api_fn)
     confirm_md = render_confirm_comment(
         pr_number=pr_number,
@@ -278,6 +294,7 @@ def process_confirm_event(
         task_id=task_id,
         task_path=task_path,
         proposal_number=proposal_number,
+        hf_binding=hf_binding,
     )
     post_canary_comment(repo, pr_number, confirm_md, token, api_fn=api_fn)
     set_pr_state_label(repo, pr_number, "ready", token, api_fn=api_fn)

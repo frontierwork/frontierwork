@@ -159,7 +159,12 @@ def _notify_provider_signoff(
     )
     _set_state_label(repo, pr_number, "waiting on provider", token, api_fn=api_fn)
 
-    hf_repo, hf_rev, hf_pr_num = pr_overview.parse_hf_reference(pr_body)
+    refs = pr_overview.parse_hf_references(pr_body)
+    rt_ref = refs.get("runtime") or {}
+    ad_ref = refs.get("admit") or {}
+    hf_repo = str(rt_ref.get("repo") or pr_overview.DEFAULT_HF_REPO)
+    hf_rev = str(rt_ref.get("rev") or "main")
+    hf_pr_num = rt_ref.get("pr_num")
     hf_browse = ""
     hf_pr_link = ""
     if hf_pr_num is not None:
@@ -167,6 +172,9 @@ def _notify_provider_signoff(
         hf_pr_link = pr_overview.hf_pr_discussion_url(hf_repo, hf_pr_num)
     elif hf_repo != pr_overview.DEFAULT_HF_REPO:
         hf_browse = pr_overview.hf_browse_url(hf_repo, hf_rev, task_id)
+    if ad_ref.get("pr_num") is not None:
+        ad_link = pr_overview.hf_pr_discussion_url(ad_ref["repo"], ad_ref["pr_num"])
+        hf_pr_link = f"{hf_pr_link} / {ad_link}" if hf_pr_link else ad_link
 
     proposal = pr_overview.find_linked_proposal(repo, pr_body, token, api_fn=api_fn)
     proposal_number = int(proposal["number"]) if isinstance(proposal, dict) and proposal.get("number") else None

@@ -460,11 +460,19 @@ def execute_decline(
 
     hf_summary = ""
     if not keep_proposal and pr_kind == "new task":
-        hf_repo, _, hf_pr_num = pr_overview.parse_hf_reference(pr_body)
-        if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO:
+        refs = pr_overview.parse_hf_references(pr_body)
+        hf_targets = []
+        rt_ref = refs.get("runtime") or {}
+        ad_ref = refs.get("admit") or {}
+        if rt_ref.get("pr_num") is not None and rt_ref.get("repo") == DEFAULT_HF_REPO:
+            hf_targets.append((rt_ref["repo"], int(rt_ref["pr_num"])))
+        if ad_ref.get("pr_num") is not None and ad_ref.get("repo") == pr_overview.DEFAULT_HF_ADMIT_REPO:
+            hf_targets.append((ad_ref["repo"], int(ad_ref["pr_num"])))
+        summaries = []
+        for target_repo, target_pr in hf_targets:
             hf_status, hf_detail = close_hf_fn(
-                hf_repo,
-                hf_pr_num,
+                target_repo,
+                target_pr,
                 primary_task_id,
                 hf_write_token,
                 pr_number=pr_number,
@@ -472,11 +480,12 @@ def execute_decline(
                 reason=clean_reason,
                 opener=hf_opener,
             )
-            hf_summary = hf_detail
+            summaries.append(hf_detail)
             if hf_status in ("closed", "already_closed"):
                 completed_steps.append(hf_detail)
             else:
                 warnings.append(hf_detail)
+        hf_summary = " · ".join(summaries)
 
     decline_marker = f"<!-- frontierwork-pr-declined:sha={head_sha or 'unknown'}:by={sanitize_marker_value(actor, 64)} -->"
     summary_lines = [

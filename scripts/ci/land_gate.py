@@ -5,6 +5,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
 import tomllib
@@ -166,14 +167,24 @@ def _verify_hf_main(
             probe_state["http_error"] = exc.code
             raise
 
-    ok, msg, _ = pr_overview.verify_hf_manifest(
-        task_id,
-        data_json,
-        hf_repo,
-        "main",
-        hf_token,
-        opener=_probing_open,
-    )
+    if hf_repo == pr_overview.DEFAULT_HF_REPO:
+        ok, msg, _ = pr_overview.verify_hf_dual_manifests(
+            task_id,
+            data_json,
+            "",
+            hf_token,
+            force_main=True,
+            opener=_probing_open,
+        )
+    else:
+        ok, msg, _ = pr_overview.verify_hf_manifest(
+            task_id,
+            data_json,
+            hf_repo,
+            "main",
+            hf_token,
+            opener=_probing_open,
+        )
     if ok:
         return True, msg
     if is_fork and not hf_token and probe_state["http_error"] in (401, 403):
@@ -303,7 +314,14 @@ def run_gate(
         for tid in task_ids
         if tid in existing_roots and roots.get(tid) and roots[tid] != existing_roots[tid]
     ]
-    if pr_kind != "new task" and not moved_tids:
+    data_changed_tids = sorted({
+        m.group(2)
+        for item in files
+        if str(item.get("status") or "") != "removed"
+        and (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
+        and m.group(2) in existing_roots
+    })
+    if pr_kind != "new task" and not moved_tids and not data_changed_tids:
         return {
             "ok": True,
             "pr_kind": pr_kind,
@@ -321,7 +339,10 @@ def run_gate(
             "results": [],
             "error": "Missing `head_sha` on pull request",
         }
-    target_tids = _new_task_ids(files, task_ids, existing) if pr_kind == "new task" else moved_tids
+    if pr_kind == "new task":
+        target_tids = _new_task_ids(files, task_ids, existing)
+    else:
+        target_tids = sorted(set(moved_tids) | set(data_changed_tids))
     results = [
         _check_task_land_ready(
             repo,
@@ -414,7 +435,8 @@ def render_summary(res: dict, *, conclusion: str = "", is_draft: bool | None = N
             "",
             "Raw **Merge** is intentionally locked for `new task` PRs until reviewer `APPROVE` -> provider `/confirm` -> "
             "Maintainer `/land` (Core `tasks/`, `release = \"admitted\"`) or `/land --lite` (Lite `lite/`, `release = \"lite\"`, 0 pts) "
-            "merges external data onto `frontierwork/frontierwork-data` `main` and updates release metadata.",
+            "merges runtime data onto `frontierwork/frontierwork-data` `main` and reference/admit data onto "
+            "`frontierwork/frontierwork-reference` `main`, then updates release metadata.",
         ])
     if run_url:
         lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
