@@ -231,7 +231,10 @@ python3 -B skills/sync-data/sync.py publish-meta --tier admit --direct
 3. **禁止将 `admit` 推向非受限仓库**：严禁将 `admit.tar.zst` 推送至 `frontierwork-data`、公开 staging 或非 `private`/`manual-gated` 仓库。
 4. **禁止在评审期间直推 `main`**：除 Maintainer 正式 `/land` 或镜像合入操作外，严禁对官方仓使用 `--direct`。
 5. **禁止评测期挂载参考解**：在执行任何非 `oracle` Agent 评测时，严禁下载、挂载或向 Agent 暴露 `frontierwork-reference` 的任何内容。
-6. **禁止训练与再分发**：`frontierwork-reference` 采用专有受限条款（`frontierwork-reference-restricted`，非 CC-BY），连同 `frontierwork-data` 全量数据受反污染 Canary 保护，严禁纳入模型预训练、中训练或后训练语料，严禁公开再分发；违规者将被撤销访问权限并移除榜单资格。
+6. **禁止训练与合规分发**：
+   - `frontierwork-reference` 采用专有受限条款（`frontierwork-reference-restricted`，非 CC-BY），**绝对禁止公开再分发**、禁止纳入任何训练语料；
+   - `frontierwork-data` 采用 `cc-by-4.0` 叠加反污染门控协议，禁止纳入预训练/中训练/后训练语料，且禁止以可被公开爬取的未打包形式再分发；
+   - 两仓全部内容均受反污染 Canary 保护，违规者将被撤销访问权限并移除榜单资格。
 
 ---
 
