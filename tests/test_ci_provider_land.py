@@ -525,6 +525,8 @@ class ProviderConfirmTest(unittest.TestCase):
                 return 200, rev_list
             if method == "GET" and f"/commits/{pr['head']['sha']}/check-runs" in path:
                 return 200, {"check_runs": runs}
+            if method == "GET" and "/contents/" in path and path.split("?")[0].endswith("/data.json"):
+                return 404, {"message": "Not Found"}
             if method == "GET" and path.endswith("/issues/4"):
                 return 200, prop_obj
             if method == "GET" and path.endswith("/issues/4/comments?per_page=100"):

@@ -896,11 +896,32 @@ def run_preflight(
     )
     items.append((up_to_date_ok, f"Up-to-date with `{base_ref}`", up_to_date_detail))
 
-    files = (
-        list_files_fn(repo, pr_number, token)
-        if list_files_fn is not None
-        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
-    )
+    if list_files_fn is not None:
+        files = list_files_fn(repo, pr_number, token)
+    else:
+        files, files_err = pr_overview._list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+        if files_err:
+            items.append((False, "PR file listing", files_err))
+            return {
+                "ok": False,
+                "items": items,
+                "pr": pr,
+                "head_sha": head_sha,
+                "base_ref": base_ref,
+                "pr_kind": "unknown",
+                "task_ids": [],
+                "task_id": "",
+                "source_root": "tasks",
+                "target_root": "tasks",
+                "target_release": "admitted",
+                "lite": bool(lite),
+                "has_data_json": False,
+                "data_json": None,
+                "hf_info": None,
+                "current_release": "",
+                "confirm_info": None,
+                "proposal": None,
+            }
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
     task_roots = pr_overview.task_roots_in_files(files)
@@ -1064,12 +1085,21 @@ def run_preflight(
         data_task_id = task_id
         data_task_root = source_root
     elif pr_kind == "task fix":
-        removed_data = [
-            str(item.get("filename") or "")
+        present_data_tids = {
+            m.group(2)
             for item in files
-            if str(item.get("status") or "") == "removed"
-            and DATA_JSON_PATH_RE.match(str(item.get("filename") or ""))
-        ]
+            if str(item.get("status") or "") != "removed"
+            and (m := DATA_JSON_PATH_RE.match(str(item.get("filename") or "")))
+        }
+        removed_data = []
+        for item in files:
+            fn = str(item.get("filename") or "")
+            prev_fn = str(item.get("previous_filename") or "")
+            st = str(item.get("status") or "")
+            if st == "removed" and (m := DATA_JSON_PATH_RE.match(fn)) and m.group(2) not in present_data_tids:
+                removed_data.append(fn)
+            elif prev_fn and prev_fn != fn and (mp := DATA_JSON_PATH_RE.match(prev_fn)) and mp.group(2) not in present_data_tids:
+                removed_data.append(prev_fn)
         if removed_data:
             items.append((False, "External data (`data.json`)", f"Formal task cannot remove `{removed_data[0]}`"))
         touched_data = [
@@ -1096,12 +1126,17 @@ def run_preflight(
             d_status, data_text, d_err = pr_overview._fetch_file_strict(
                 repo, data_path, head_sha, token, api_fn=api_fn
             )
-        pr_lists_data = any(str(item.get("filename") or "") == data_path for item in files)
+        pr_lists_data = any(
+            str(item.get("filename") or "") == data_path or str(item.get("previous_filename") or "") == data_path
+            for item in files
+        )
         if d_status == "error":
             items.append((False, "External data (`data.json`)", d_err or f"Could not fetch `{data_path}`"))
         elif d_status == "missing" and pr_lists_data:
             items.append((False, "External data (`data.json`)", f"`{data_path}` is missing or was removed at `{head_sha[:7]}`"))
-        elif data_text:
+        elif d_status == "ok" and not (data_text or "").strip():
+            items.append((False, "External data (`data.json`)", f"`{data_path}` is empty at `{head_sha[:7]}`"))
+        elif d_status == "ok" and data_text is not None:
             has_data_json = True
             try:
                 data_json = json.loads(data_text)
@@ -2041,6 +2076,7 @@ def execute_land(
                     completed_steps.append(
                         f'Committed `[metadata].release = "{target_release}"` (`{merge_sha[:7]}`) to `{head_ref}`.'
                     )
+    if pr_kind == "new task" or (pr_kind == "task fix" and plan["has_data_json"]):
         stale_land_ids: set[int] = set()
         if merge_sha == head_sha:
             pre_land = evaluate_required_checks(

@@ -60,8 +60,6 @@ def _fetch_file_strict(repo: str, path: str, ref: str, token: str, *, api_fn=Non
         return "missing", None, ""
     if code != 200 or not isinstance(data, dict):
         return "error", None, f"GitHub API HTTP {code} fetching `{path}` at `{ref[:7]}`"
-    if not data:
-        return "missing", None, ""
     content = data.get("content")
     if not isinstance(content, str):
         return "error", None, f"Missing base64 content for `{path}` at `{ref[:7]}`"
@@ -76,19 +74,26 @@ def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> s
     return text if status == "ok" else None
 
 
-def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
+def _list_pr_files_strict(repo: str, pr_number: int, token: str, *, api_fn=None) -> tuple[list[dict], str]:
     call = api_fn or gh_api
     found: list[dict] = []
     page = 1
     while page <= 10:
         code, items = call(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
-        if code != 200 or not isinstance(items, list) or not items:
+        if code != 200 or not isinstance(items, list):
+            return [], f"GitHub API HTTP {code} listing files for PR #{pr_number}"
+        if not items:
             break
         found.extend(x for x in items if isinstance(x, dict))
         if len(items) < 100:
             break
         page += 1
-    return found
+    return found, ""
+
+
+def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
+    files, _ = _list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+    return files
 
 
 def parse_task_path(filename: str) -> tuple[str, str, str] | None:
@@ -453,6 +458,26 @@ def _validate_manifest_archives(remote: dict, expected_parts: dict, *, tier: str
     return ""
 
 
+class _SafeHeadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        old_parts = urllib.parse.urlsplit(req.full_url)
+        new_parts = urllib.parse.urlsplit(resolved)
+        same_origin = (
+            old_parts.scheme.lower() == new_parts.scheme.lower()
+            and old_parts.netloc.lower() == new_parts.netloc.lower()
+        )
+        new_headers = {
+            k: v for k, v in req.header_items()
+            if k.lower() != "host" and (same_origin or k.lower() != "authorization")
+        }
+        return urllib.request.Request(resolved, headers=new_headers, method=req.get_method())
+
+
+def _safe_head_open(req, timeout=20):
+    return urllib.request.build_opener(_SafeHeadRedirectHandler()).open(req, timeout=timeout)
+
+
 def _verify_hf_archive_blobs(
     task_id: str,
     remote: dict,
@@ -469,7 +494,7 @@ def _verify_hf_archive_blobs(
         needed.append("runtime.tar.zst")
     if any(rel not in RUNTIME_PARTS for rel in expected_parts):
         needed.append("admit.tar.zst")
-    open_fn = opener if opener is not None else urllib.request.urlopen
+    open_fn = opener if opener is not None else _safe_head_open
     headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache"}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
@@ -484,10 +509,15 @@ def _verify_hf_archive_blobs(
                     return False, f"❌ Archive `{arc}` returned HTTP {status} at `{hf_repo}` @ `{hf_rev}`"
                 resp_headers = getattr(resp, "headers", None) or {}
                 cl = resp_headers.get("Content-Length") if hasattr(resp_headers, "get") else None
-                if cl is not None and str(cl).isdigit() and int(cl) != expected_bytes:
+                if cl is None or not str(cl).strip().isdigit():
                     return (
                         False,
-                        f"❌ Archive `{arc}` byte size mismatch at `{hf_repo}` @ `{hf_rev}` ({int(cl)} != {expected_bytes})",
+                        f"❌ Archive `{arc}` missing valid Content-Length at `{hf_repo}` @ `{hf_rev}` ({cl!r})",
+                    )
+                if int(str(cl).strip()) != expected_bytes:
+                    return (
+                        False,
+                        f"❌ Archive `{arc}` byte size mismatch at `{hf_repo}` @ `{hf_rev}` ({int(str(cl).strip())} != {expected_bytes})",
                     )
         except urllib.error.HTTPError as exc:
             return False, f"❌ Archive `{arc}` not accessible at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code})"

@@ -581,6 +581,47 @@ class TestSplitReferenceRepo(unittest.TestCase):
         self.assertFalse(ok_missing_blob)
         self.assertIn("not accessible", msg_missing_blob)
 
+        def hf_bad_cl(req, timeout=20):
+            if req.full_url.endswith(".tar.zst"):
+                return _ok_resp({}, headers={"Content-Length": "abc"})
+            return fake_hf(req, timeout=timeout)
+
+        ok_bad_cl, msg_bad_cl, _ = pr_overview.verify_hf_dual_manifests(
+            "demo-task", data_json, pr_body, "hf-tok", verify_blobs=True, opener=hf_bad_cl
+        )
+        self.assertFalse(ok_bad_cl)
+        self.assertIn("Content-Length", msg_bad_cl)
+
+        redir = pr_overview._SafeHeadRedirectHandler()
+        orig_req = pr_overview.urllib.request.Request(
+            "https://huggingface.co/datasets/frontierwork/frontierwork-reference/resolve/main/a/admit.tar.zst",
+            headers={"Authorization": "Bearer secret-token", "User-Agent": "ua"},
+            method="HEAD",
+        )
+        cross_req = redir.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn-lfs.hf.co/blob")
+        self.assertEqual(cross_req.get_method(), "HEAD")
+        self.assertIsNone(cross_req.get_header("Authorization"))
+
+        res_renamed_data = land_gate.run_gate(
+            repo="frontierwork/frontierwork",
+            pr_number=20,
+            head_sha=head_sha,
+            token="gh-tok",
+            hf_token="hf-tok",
+            api_fn=lambda path, tok, method="GET", body=None: (
+                (200, [{"filename": "tasks/slime-cua-rl/data.bak", "previous_filename": "tasks/slime-cua-rl/data.json", "status": "renamed"}])
+                if "/files" in path
+                else (
+                    (200, _b64('[metadata]\nrelease = "admitted"\n'))
+                    if "contents/tasks/slime-cua-rl/task.toml" in path
+                    else (404, {"message": "Not Found"})
+                )
+            ),
+            hf_opener=fake_hf,
+        )
+        self.assertFalse(res_renamed_data["ok"])
+        self.assertIn("removed", res_renamed_data["results"][0]["hf_msg"])
+
 
 if __name__ == "__main__":
     unittest.main()

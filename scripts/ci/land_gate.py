@@ -341,18 +341,25 @@ def run_gate(
         for tid in task_ids
         if tid in existing_roots and roots.get(tid) and roots[tid] != existing_roots[tid]
     ]
-    data_changed_tids = sorted({
-        m.group(2)
-        for item in files
-        if (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
-        and m.group(2) in existing_roots
-    })
-    removed_data_tids = {
-        m.group(2)
-        for item in files
-        if str(item.get("status") or "") == "removed"
-        and (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
-    }
+    data_re = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$")
+    data_changed_tids_set: set[str] = set()
+    present_data_tids: set[str] = set()
+    removed_data_candidates: set[str] = set()
+    for item in files:
+        fn = str(item.get("filename") or "")
+        prev_fn = str(item.get("previous_filename") or "")
+        st = str(item.get("status") or "")
+        if (m := data_re.match(fn)) and m.group(2) in existing_roots:
+            data_changed_tids_set.add(m.group(2))
+            if st == "removed":
+                removed_data_candidates.add(m.group(2))
+            else:
+                present_data_tids.add(m.group(2))
+        if (mp := data_re.match(prev_fn)) and prev_fn != fn and mp.group(2) in existing_roots:
+            data_changed_tids_set.add(mp.group(2))
+            removed_data_candidates.add(mp.group(2))
+    removed_data_tids = removed_data_candidates - present_data_tids
+    data_changed_tids = sorted(data_changed_tids_set)
     if pr_kind != "new task" and not moved_tids and not data_changed_tids:
         return {
             "ok": True,

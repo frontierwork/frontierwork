@@ -257,11 +257,20 @@ def process_confirm_event(
         )
         return 0
 
-    files = (
-        list_files_fn(repo, pr_number, token)
-        if list_files_fn is not None
-        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
-    )
+    if list_files_fn is not None:
+        files = list_files_fn(repo, pr_number, token)
+    else:
+        files, files_err = pr_overview._list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+        if files_err:
+            _react(repo, comment_id, "confused", token, api_fn=api_fn)
+            post_canary_comment(
+                repo,
+                pr_number,
+                f"### Provider Confirmation Blocked\n\n{files_err}\n",
+                token,
+                api_fn=api_fn,
+            )
+            return 0
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
     roots = pr_overview.task_roots_in_files(files)
@@ -276,15 +285,16 @@ def process_confirm_event(
     eff_hf_token = (os.environ.get("HF_TOKEN", "") if hf_token is None else hf_token).strip()
     pr_lists_data = any(
         str(item.get("filename") or "") == f"{task_path}/data.json"
+        or str(item.get("previous_filename") or "") == f"{task_path}/data.json"
         for item in (files or [])
     )
     if task_id and task_path and head_sha:
         d_status, data_text, d_err = pr_overview._fetch_file_strict(
             repo, f"{task_path}/data.json", head_sha, token, api_fn=api_fn
         )
-        if d_status == "error" or (d_status == "missing" and pr_lists_data):
+        if d_status == "error" or (d_status == "missing" and pr_lists_data) or (d_status == "ok" and not (data_text or "").strip()):
             _react(repo, comment_id, "confused", token, api_fn=api_fn)
-            reason_msg = d_err or f"`{task_path}/data.json` is missing or was removed at `{head_sha[:7]}`."
+            reason_msg = d_err or f"`{task_path}/data.json` is missing, empty, or was removed at `{head_sha[:7]}`."
             post_canary_comment(
                 repo,
                 pr_number,
@@ -293,7 +303,7 @@ def process_confirm_event(
                 api_fn=api_fn,
             )
             return 0
-        if data_text:
+        if d_status == "ok" and data_text is not None:
             try:
                 dobj = json.loads(data_text)
             except Exception as exc:
