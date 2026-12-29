@@ -300,6 +300,8 @@ def _check_data(task, r):
         r.add("data-manifest", manifest, str(exc))
         return
     if recorded is None:
+        if task.path.parent.name in ("tasks", "lite") and (task.path.parent.parent / ".git").exists() and data.part_names(task.path):
+            r.add("data-manifest", manifest, "formal tasks under tasks/ and lite/ must externalize data directories via save")
         if ignore.is_file():
             r.add("data-ignore", ignore, f"there is no {spec.DATA}")
         return

@@ -229,8 +229,14 @@ def admit_in_docker(task_dir: Path) -> dict:
     inside = f"/frontierwork-tasks/{task_dir.name}"
     done = subprocess.run(
         ["docker", "run", "--rm", "--network", "none",
-         "-v", f"{spec.REPO_ROOT}:/opt/frontierwork:ro", "-v", f"{task_dir}:{inside}:ro",
-         "-e", "PYTHONPATH=/opt/frontierwork", "-e", "PYTHONDONTWRITEBYTECODE=1", "-w", "/",
+         "-v", f"{spec.REPO_ROOT / 'frontierwork'}:/opt/frontierwork/frontierwork:ro",
+         "-v", f"{spec.SCAFFOLD}:/opt/frontierwork/skills/package-task/scaffold:ro",
+         "-v", f"{spec.IMAGE_DIR}:/opt/frontierwork/images/linux:ro",
+         "-v", f"{task_dir}:{inside}:ro",
+         "-e", "PYTHONPATH=/opt/frontierwork",
+         "-e", "PYTHONDONTWRITEBYTECODE=1",
+         "-e", "FRONTIERWORK_DATA=/tmp/fw-admit-cache",
+         "-w", "/",
          tag, "python3", "-m", "frontierwork", "admit", "--json", inside],
         capture_output=True, text=True,
     )
