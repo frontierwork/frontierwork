@@ -367,7 +367,7 @@ def hf_binding_digest(runtime_remote: dict | None, admit_remote: dict | None = N
     if not rt_sha and not ad_sha:
         return ""
     if rt_sha and ad_sha:
-        return f"{rt_sha[:16]}:{ad_sha[:16]}"
+        return f"{rt_sha[:16]}+{ad_sha[:16]}"
     return (rt_sha or ad_sha)[:16]
 
 

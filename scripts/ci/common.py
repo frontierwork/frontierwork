@@ -27,7 +27,7 @@ DISCORD_MARKER_RE = re.compile(r"<!--\s*frontierwork-discord:msg=([^:\s>]*):thre
 SIGNOFF_MARKER = "<!-- frontierwork-provider-signoff -->"
 SIGNOFF_AUDIT_RE = re.compile(r"<!--\s*frontierwork-provider-signoff:sha=([0-9a-f]{7,40}):reviewer=([^:\s>]+)\s*-->")
 CONFIRM_MARKER_RE = re.compile(
-    r"<!--\s*frontierwork-provider-confirm:sha=([0-9a-f]{7,40}):by=([^:\s>]+):delegate=([^\r\n>]*?)(?::hf=([^\s>]+))?\s*-->"
+    r"<!--\s*frontierwork-provider-confirm:sha=([0-9a-f]{7,40}):by=([^:\s>]+):delegate=([^:\r\n>]*?)(?::hf=([^:\s>]+))?\s*-->"
 )
 REQUIRED_CHECKS = (
     ("check", ("check",)),

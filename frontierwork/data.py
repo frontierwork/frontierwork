@@ -278,8 +278,11 @@ def write_archive(archive_path: Path, part_sources: list[tuple[str, Path]]) -> t
     except BaseException:
         try:
             proc.kill()
+            proc.wait()
         except OSError:
             pass
+        if proc.stdin:
+            proc.stdin.close()
         tmp_path.unlink(missing_ok=True)
         raise
     tmp_path.replace(archive_path)
@@ -328,6 +331,7 @@ def extract_archive(archive_path: Path, dest_dir: Path, *, allowed_parts: list[s
     except (tarfile.TarError, OSError) as exc:
         try:
             proc.kill()
+            proc.wait()
         except OSError:
             pass
         if proc.stdout:
@@ -338,6 +342,7 @@ def extract_archive(archive_path: Path, dest_dir: Path, *, allowed_parts: list[s
     except BaseException:
         try:
             proc.kill()
+            proc.wait()
         except OSError:
             pass
         if proc.stdout:
