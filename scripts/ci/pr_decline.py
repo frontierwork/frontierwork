@@ -462,14 +462,20 @@ def execute_decline(
     if not keep_proposal and pr_kind == "new task":
         refs = pr_overview.parse_hf_references(pr_body)
         hf_targets = []
-        rt_ref = refs.get("runtime") or {}
-        ad_ref = refs.get("admit") or {}
-        if rt_ref.get("pr_num") is not None and rt_ref.get("repo") == DEFAULT_HF_REPO:
-            hf_targets.append((rt_ref["repo"], int(rt_ref["pr_num"])))
-        if ad_ref.get("pr_num") is not None and ad_ref.get("repo") == pr_overview.DEFAULT_HF_ADMIT_REPO:
-            hf_targets.append((ad_ref["repo"], int(ad_ref["pr_num"])))
+        if refs.get("mode") == "error":
+            warnings.append(str(refs.get("error") or "Conflicting HF PR references in PR body; skipped HF PR cleanup."))
+        elif not primary_task_id:
+            warnings.append("Skipped HF PR cleanup because PR did not map to a single unique task ID.")
+        else:
+            rt_ref = refs.get("runtime") or {}
+            ad_ref = refs.get("admit") or {}
+            if rt_ref.get("pr_num") is not None and rt_ref.get("repo") == DEFAULT_HF_REPO:
+                hf_targets.append((rt_ref["repo"], int(rt_ref["pr_num"])))
+            if ad_ref.get("pr_num") is not None and ad_ref.get("repo") == pr_overview.DEFAULT_HF_ADMIT_REPO:
+                hf_targets.append((ad_ref["repo"], int(ad_ref["pr_num"])))
         summaries = []
         for target_repo, target_pr in hf_targets:
+            safe_reason = "" if target_repo == pr_overview.DEFAULT_HF_ADMIT_REPO else clean_reason
             hf_status, hf_detail = close_hf_fn(
                 target_repo,
                 target_pr,
@@ -477,7 +483,7 @@ def execute_decline(
                 hf_write_token,
                 pr_number=pr_number,
                 proposal_number=proposal_number,
-                reason=clean_reason,
+                reason=safe_reason,
                 opener=hf_opener,
             )
             summaries.append(hf_detail)

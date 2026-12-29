@@ -336,10 +336,12 @@ class PrToolingTest(unittest.TestCase):
 
         local_data = {"parts": {"environment/workspace": {"sha256": "a" * 64, "bytes": 1024}}}
         remote_ok = {
+            "format": 1,
+            "task_id": "demo-task",
             "parts": {"environment/workspace": {"sha256": "a" * 64}},
             "archives": {
-                "runtime.tar.zst": {"bytes": 1048576, "sha256": "b" * 64},
-                "admit.tar.zst": {"bytes": 524288, "sha256": "c" * 64},
+                "runtime.tar.zst": {"bytes": 1048576, "sha256": "b" * 64, "parts": ["environment/workspace"]},
+                "admit.tar.zst": {"bytes": 524288, "sha256": "c" * 64, "parts": ["solution/files"]},
             },
         }
         msg = pr_overview.check_hf_manifest(
@@ -755,8 +757,10 @@ class ProposalGateTest(unittest.TestCase):
         def fake_open(req, timeout=20):
             seen_urls.append(req.full_url)
             return _FakeResp({
+                "format": 1,
+                "task_id": "slime-cua-rl",
                 "parts": {"environment/workspace": {"sha256": "a" * 64}},
-                "archives": {"runtime.tar.zst": {"bytes": 1024, "sha256": "b" * 64}},
+                "archives": {"runtime.tar.zst": {"bytes": 1024, "sha256": "b" * 64, "parts": ["environment/workspace"]}},
             })
 
         hf_msg = pr_overview.check_hf_manifest(

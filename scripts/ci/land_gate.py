@@ -132,11 +132,32 @@ def _verify_hf_main_tree_fallback(
     for entry in entries:
         if not isinstance(entry, dict) or str(entry.get("type") or "") != "file":
             continue
-        raw_size = entry.get("size", 1)
+        raw_size = entry.get("size")
         if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size <= 0:
             continue
         present.add(str(entry.get("path") or ""))
     missing = [rel for rel in required_paths if rel not in present]
+    admit_path = f"{task_id}/admit.tar.zst"
+    if missing == [admit_path] and hf_repo == pr_overview.DEFAULT_HF_REPO:
+        ref_url = f"{pr_overview.HF_ENDPOINT}/api/datasets/{pr_overview.DEFAULT_HF_ADMIT_REPO}/tree/main/{urllib.parse.quote(task_id, safe='')}"
+        try:
+            with open_fn(urllib.request.Request(ref_url, headers=headers, method="GET"), timeout=20) as ref_resp:
+                if getattr(ref_resp, "status", 200) == 200:
+                    ref_entries = json.loads(ref_resp.read().decode("utf-8", errors="replace"))
+                    if isinstance(ref_entries, list):
+                        ref_present = {
+                            str(e.get("path") or "")
+                            for e in ref_entries
+                            if isinstance(e, dict)
+                            and str(e.get("type") or "") == "file"
+                            and isinstance(e.get("size"), int)
+                            and not isinstance(e.get("size"), bool)
+                            and e["size"] > 0
+                        }
+                        if admit_path in ref_present and f"{task_id}/manifest.json" in ref_present:
+                            missing = []
+        except Exception:
+            pass
     if missing:
         missing_str = ", ".join(f"`{m}`" for m in missing)
         return False, f"❌ Missing required files on `{hf_repo}` `main`: {missing_str}"
@@ -201,6 +222,7 @@ def _check_task_land_ready(
     *,
     task_root: str = "tasks",
     is_fork: bool = False,
+    require_data: bool = False,
     api_fn=None,
     hf_opener=None,
 ) -> dict:
@@ -239,9 +261,14 @@ def _check_task_land_ready(
         repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=call
     )
     if d_status == "missing":
-        has_data = False
-        hf_ok = True
-        hf_msg = "— No `data.json` (not required)"
+        if require_data:
+            has_data = True
+            hf_ok = False
+            hf_msg = f"❌ `{task_path}/data.json` was removed; formal tasks cannot drop externalized data manifest"
+        else:
+            has_data = False
+            hf_ok = True
+            hf_msg = "— No `data.json` (not required)"
     elif d_status == "error" or data_text is None:
         has_data = True
         hf_ok = False
@@ -317,10 +344,15 @@ def run_gate(
     data_changed_tids = sorted({
         m.group(2)
         for item in files
-        if str(item.get("status") or "") != "removed"
-        and (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
+        if (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
         and m.group(2) in existing_roots
     })
+    removed_data_tids = {
+        m.group(2)
+        for item in files
+        if str(item.get("status") or "") == "removed"
+        and (m := re.match(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$", str(item.get("filename") or "")))
+    }
     if pr_kind != "new task" and not moved_tids and not data_changed_tids:
         return {
             "ok": True,
@@ -352,6 +384,7 @@ def run_gate(
             hf_token,
             task_root=roots.get(tid, "tasks"),
             is_fork=is_fork,
+            require_data=(tid in removed_data_tids),
             api_fn=call,
             hf_opener=hf_opener,
         )
@@ -380,6 +413,8 @@ def classify_land_gate_outcome(res: dict, *, is_draft: bool, strict: bool = Fals
         return "failure", True, "Land gate failed during /land"
     if is_draft:
         return "action_required", False, "Locked until /land (draft PR)"
+    if res.get("pr_kind") == "task fix":
+        return "action_required", False, "Locked until /land updates HF main (task fix modifying data.json)"
     entered_landing = any(
         str(item.get("release_value") or "") in ("admitted", "lite")
         for item in results

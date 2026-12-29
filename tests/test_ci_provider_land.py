@@ -54,8 +54,8 @@ SAMPLE_MANIFEST = {
         "environment/workspace": {"sha256": PART_SHA, "bytes": 4096, "files": 3},
     },
     "archives": {
-        "runtime.tar.zst": {"bytes": 2097152, "sha256": "b" * 64},
-        "admit.tar.zst": {"bytes": 1048576, "sha256": "c" * 64},
+        "runtime.tar.zst": {"bytes": 2097152, "sha256": "b" * 64, "parts": ["environment/workspace"]},
+        "admit.tar.zst": {"bytes": 1048576, "sha256": "c" * 64, "parts": ["solution/files"]},
     },
 }
 SAMPLE_TASK_TOML = (

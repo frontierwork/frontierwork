@@ -77,6 +77,7 @@ def render_provider_signoff_comment(
     proposal_number: int | None = None,
     hf_browse_url: str = "",
     hf_pr_url: str = "",
+    hf_admit_pr_url: str = "",
 ) -> str:
     shown_path = task_path or f"tasks/{task_id}"
     mentions: list[str] = []
@@ -98,11 +99,15 @@ def render_provider_signoff_comment(
     if proposal_number:
         lines.append(f"- **Linked Proposal**: `#{proposal_number}`")
     lines.append(f"- **Reviewed Commit (`head_sha`)**: `{head_sha}`")
-    if hf_browse_url:
-        hf_line = f"- **Hugging Face Data**: [Browse `{shown_path}` payload on HF]({hf_browse_url})"
+    if hf_browse_url or hf_pr_url or hf_admit_pr_url:
+        bits = []
+        if hf_browse_url:
+            bits.append(f"[Browse `{shown_path}` payload on HF]({hf_browse_url})")
         if hf_pr_url:
-            hf_line += f" ([HF PR]({hf_pr_url}))"
-        lines.append(hf_line)
+            bits.append(f"([Runtime HF PR]({hf_pr_url}))" if hf_admit_pr_url else f"([HF PR]({hf_pr_url}))")
+        if hf_admit_pr_url:
+            bits.append(f"([Reference HF PR]({hf_admit_pr_url}))")
+        lines.append("- **Hugging Face Data**: " + " ".join(bits))
     lines.extend([
         "",
         "**Please verify before confirming:**",
@@ -167,14 +172,14 @@ def _notify_provider_signoff(
     hf_pr_num = rt_ref.get("pr_num")
     hf_browse = ""
     hf_pr_link = ""
+    hf_admit_pr_link = ""
     if hf_pr_num is not None:
         hf_browse = pr_overview.hf_browse_url(hf_repo, hf_rev, task_id)
         hf_pr_link = pr_overview.hf_pr_discussion_url(hf_repo, hf_pr_num)
     elif hf_repo != pr_overview.DEFAULT_HF_REPO:
         hf_browse = pr_overview.hf_browse_url(hf_repo, hf_rev, task_id)
     if ad_ref.get("pr_num") is not None:
-        ad_link = pr_overview.hf_pr_discussion_url(ad_ref["repo"], ad_ref["pr_num"])
-        hf_pr_link = f"{hf_pr_link} / {ad_link}" if hf_pr_link else ad_link
+        hf_admit_pr_link = pr_overview.hf_pr_discussion_url(ad_ref["repo"], ad_ref["pr_num"])
 
     proposal = pr_overview.find_linked_proposal(repo, pr_body, token, api_fn=api_fn)
     proposal_number = int(proposal["number"]) if isinstance(proposal, dict) and proposal.get("number") else None
@@ -198,6 +203,7 @@ def _notify_provider_signoff(
             proposal_number=proposal_number,
             hf_browse_url=hf_browse,
             hf_pr_url=hf_pr_link,
+            hf_admit_pr_url=hf_admit_pr_link,
         )
         upsert_sticky_comment(repo, pr_number, SIGNOFF_MARKER, comment_md, token, api_fn=api_fn)
 

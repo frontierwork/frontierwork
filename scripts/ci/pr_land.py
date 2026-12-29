@@ -485,6 +485,37 @@ def inspect_hf_data_state(
             "detail": " · ".join(t["detail"] for t in tier_states.values()),
         }
 
+    if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO and need_ad:
+        _, _, rt_rem_probe = pr_overview.verify_hf_manifest(
+            task_id, data_json, DEFAULT_HF_REPO, f"refs/pr/{hf_pr_num}", hf_token, tier="runtime", opener=opener
+        )
+        if isinstance(rt_rem_probe, dict) and rt_rem_probe.get("tier") == "runtime":
+            rt_state = _inspect_single_tier_state(
+                task_id, data_json, "runtime", DEFAULT_HF_REPO, hf_pr_num, hf_token, opener=opener
+            )
+            ad_state = _inspect_single_tier_state(
+                task_id, data_json, "admit", DEFAULT_HF_ADMIT_REPO, None, hf_token, opener=opener
+            )
+            tier_states = {"runtime": rt_state, "admit": ad_state}
+            all_ok = rt_state["ok"] and ad_state["ok"]
+            agg_state = (
+                "already_merged"
+                if (all_ok and rt_state["state"] == "already_merged" and ad_state["state"] == "already_merged")
+                else ("ready_to_merge" if all_ok else (ad_state["state"] if not ad_state["ok"] else rt_state["state"]))
+            )
+            return {
+                "ok": all_ok,
+                "mode": "dual",
+                "state": agg_state,
+                "hf_repo": DEFAULT_HF_REPO,
+                "hf_pr_num": rt_state.get("hf_pr_num"),
+                "admit_repo": DEFAULT_HF_ADMIT_REPO,
+                "admit_pr_num": ad_state.get("hf_pr_num"),
+                "tiers": tier_states,
+                "hf_binding": pr_overview.hf_binding_digest(rt_state.get("remote"), ad_state.get("remote")) if all_ok else "",
+                "detail": " · ".join(t["detail"] for t in tier_states.values()),
+            }
+
     if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO:
         pr_ok, pr_msg, pr_rem = pr_overview.verify_hf_manifest(
             task_id,
@@ -879,8 +910,12 @@ def run_preflight(
         else ([], [], {})
     )
 
+    touches_data_json = any(
+        DATA_JSON_PATH_RE.match(str(item.get("filename") or ""))
+        for item in files
+    )
     if head_sha:
-        preflight_required = REQUIRED_CHECKS if pr_kind == "new task" else LAND_REQUIRED_CHECKS
+        preflight_required = REQUIRED_CHECKS if (pr_kind == "new task" or touches_data_json) else LAND_REQUIRED_CHECKS
         checks = evaluate_required_checks(
             repo,
             head_sha,
@@ -1063,11 +1098,17 @@ def run_preflight(
                 items.append((bool(hf_info["ok"]), "HF `manifest.json` parity", hf_info["detail"]))
                 confirmed_hf = str((confirm_info or {}).get("hf_binding") or "")
                 current_hf = str(hf_info.get("hf_binding") or "")
-                if confirmed_hf and current_hf and confirmed_hf != current_hf:
+                if hf_info.get("mode") == "dual" and not confirmed_hf:
                     items.append((
                         False,
                         "HF confirmation binding",
-                        f"HF archive digest changed since `/confirm` (`{confirmed_hf}` -> `{current_hf}`); re-run `/confirm` before `/land`.",
+                        "Provider `/confirm` marker has no bound HF archive digest; re-run `/confirm` after verifying both HF PRs.",
+                    ))
+                elif confirmed_hf and (not current_hf or confirmed_hf != current_hf):
+                    items.append((
+                        False,
+                        "HF confirmation binding",
+                        f"HF archive digest changed since `/confirm` (`{confirmed_hf}` -> `{current_hf or 'missing'}`); re-run `/confirm` before `/land`.",
                     ))
             except Exception as exc:
                 items.append((False, "External data (`data.json`)", f"Invalid `{data_path}`: {exc}"))
@@ -1728,7 +1769,7 @@ def execute_land(
 
     if plan["has_data_json"]:
         hf_info = plan["hf_info"] or {}
-        split_overrides = {task_id: ("lite" if is_lite else "core")} if task_id else None
+        split_overrides = {task_id: ("lite" if (is_lite or source_root == "lite") else "core")} if task_id else None
         pub_params = inspect.signature(publish_meta_fn).parameters
         accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pub_params.values())
 
@@ -1740,8 +1781,10 @@ def execute_land(
                 kwargs["tier"] = tier_name
             return publish_meta_fn(repo_root, hf_write_token, **kwargs)
 
+        expected_binding = str(hf_info.get("hf_binding") or "")
         if hf_info.get("mode") == "dual":
             tier_summaries: list[str] = []
+            verified_remotes: dict[str, dict | None] = {"runtime": None, "admit": None}
             for tname, tinfo in (hf_info.get("tiers") or {}).items():
                 trepo = tinfo["hf_repo"]
                 if tinfo.get("state") == "already_merged":
@@ -1755,27 +1798,31 @@ def execute_land(
                         comment=f"Merged via FrontierWork {cmd_label} for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
                         opener=hf_opener,
                     )
-                    if not (200 <= mcode < 300 or mcode == 409):
+                    if mcode == 409:
+                        chk_ok, chk_msg, _ = pr_overview.verify_hf_manifest(
+                            task_id, plan["data_json"], trepo, "main", hf_write_token, tier=tname, opener=hf_opener
+                        )
+                        if not chk_ok:
+                            _post_err(
+                                f"`{cmd_label}` Failed at Step 1 ({tname.title()} HF PR Conflict) — PR #{pr_number}",
+                                f"HF PR `refs/pr/{tpr}` on `{trepo}` returned HTTP 409 and `main` does not match: {chk_msg}",
+                            )
+                            return 1
+                        completed_steps.append(f"{tname.title()} HF PR `refs/pr/{tpr}` already merged on `{trepo}` `main`.")
+                    elif not (200 <= mcode < 300):
                         _post_err(
                             f"`{cmd_label}` Failed at Step 1 ({tname.title()} HF PR Merge) — PR #{pr_number}",
                             f"Could not merge {tname} HF PR `refs/pr/{tpr}` on `{trepo}` (HTTP {mcode}): `{mresp}`",
                         )
                         return 1
-                    completed_steps.append(f"Merged {tname} HF PR `refs/pr/{tpr}` into `{trepo}` `main`.")
-
-                meta_ok, meta_out = _call_publish_meta(tname)
-                if not meta_ok:
-                    _post_err(
-                        f"`{cmd_label}` Failed at Step 2 ({tname.title()} HF Dataset Card Refresh) — PR #{pr_number}",
-                        f"`skills/sync-data/sync.py publish-meta --tier {tname} --direct` failed:\n```\n{meta_out}\n```",
-                    )
-                    return 1
-                completed_steps.append(f"Refreshed `{trepo}` dataset metadata (`publish-meta --tier {tname} --direct`).")
+                    else:
+                        completed_steps.append(f"Merged {tname} HF PR `refs/pr/{tpr}` into `{trepo}` `main`.")
 
                 main_ok = False
                 main_msg = ""
+                main_rem = None
                 for attempt in range(3):
-                    main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+                    main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
                         task_id,
                         plan["data_json"],
                         trepo,
@@ -1790,17 +1837,38 @@ def execute_land(
                         sleep_fn(2)
                 if not main_ok:
                     _post_err(
-                        f"`{cmd_label}` Failed at Step 3 ({tname.title()} HF `main` Manifest Verification) — PR #{pr_number}",
+                        f"`{cmd_label}` Failed at Step 2 ({tname.title()} HF `main` Manifest Verification) — PR #{pr_number}",
                         f"Manifest verification on `{trepo}` `main` failed after merge: {main_msg}",
                     )
                     return 1
+                verified_remotes[tname] = main_rem
                 tier_summaries.append(f"{tname}: `{trepo}` `main` ({main_msg})")
                 completed_steps.append(f"Verified `{tname}` `manifest.json` on `{trepo}` `main` matches `data.json` SHA-256.")
+
+                meta_ok, meta_out = _call_publish_meta(tname)
+                if not meta_ok:
+                    _post_err(
+                        f"`{cmd_label}` Failed at Step 3 ({tname.title()} HF Dataset Card Refresh) — PR #{pr_number}",
+                        f"`skills/sync-data/sync.py publish-meta --tier {tname} --direct` failed:\n```\n{meta_out}\n```",
+                    )
+                    return 1
+                completed_steps.append(f"Refreshed `{trepo}` dataset metadata (`publish-meta --tier {tname} --direct`).")
+
+            actual_binding = pr_overview.hf_binding_digest(verified_remotes["runtime"], verified_remotes["admit"])
+            if expected_binding and actual_binding != expected_binding:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (HF Archive Binding Drift) — PR #{pr_number}",
+                    f"Post-merge HF archive digest `{actual_binding or 'missing'}` does not match preflight/confirmed digest `{expected_binding}`; aborting GitHub release.",
+                )
+                return 1
+            for tname, tinfo in (hf_info.get("tiers") or {}).items():
+                trepo = tinfo["hf_repo"]
                 if task_id and hf_write_token and close_superseded_hf_fn is not None:
+                    keep_num = None if tinfo.get("state") == "already_merged" else tinfo.get("hf_pr_num")
                     closed_hf = close_superseded_hf_fn(
                         trepo,
                         task_id,
-                        tinfo.get("hf_pr_num"),
+                        keep_num,
                         hf_write_token,
                         pr_number=pr_number,
                         opener=hf_opener,
@@ -1841,8 +1909,9 @@ def execute_land(
 
             main_ok = False
             main_msg = ""
+            main_rem = None
             for attempt in range(3):
-                main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+                main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
                     task_id,
                     plan["data_json"],
                     DEFAULT_HF_REPO,
@@ -1858,6 +1927,13 @@ def execute_land(
                 _post_err(
                     f"`{cmd_label}` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
                     f"Manifest verification on `{DEFAULT_HF_REPO}` `main` failed after merge: {main_msg}",
+                )
+                return 1
+            actual_binding = pr_overview.hf_binding_digest(main_rem, runtime_repo=DEFAULT_HF_REPO)
+            if expected_binding and actual_binding != expected_binding:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (HF Archive Binding Drift) — PR #{pr_number}",
+                    f"Post-merge HF archive digest `{actual_binding or 'missing'}` does not match preflight/confirmed digest `{expected_binding}`; aborting GitHub release.",
                 )
                 return 1
             hf_completed = True
