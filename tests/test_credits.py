@@ -16,15 +16,15 @@ project = "FrontierWork Test"
 freeze_date = "2027-01-31"
 
 [rules]
-track_a_points = 10.0
-track_b_provider_points = 6.0
-track_b_packager_points = 4.0
-review_points = 2.0
-review_cap = 16.0
-bonus_min = 2.0
-bonus_max = 4.0
-core_threshold = 40.0
-contributor_threshold = 12.0
+track_a_points = 1.5
+track_b_provider_points = 1.0
+track_b_packager_points = 0.5
+review_points = 0.25
+review_cap = 0.0
+bonus_min = 0.5
+bonus_max = 0.5
+core_threshold = 4.0
+contributor_threshold = 1.0
 
 [people.lead-a]
 name = "Alice Lead"
@@ -44,13 +44,13 @@ roles = ["maintainer", "reviewer"]
 name = "Alice Contributor"
 github = "alice-dev"
 affiliations = ["Gamma Inst"]
-roles = ["contributor", "reviewer"]
+roles = ["contributor", "paired_engineer", "reviewer"]
 
 [people.bob]
 name = "Bob Contributor"
 github = "bob-dev"
 affiliations = ["Independent Researcher"]
-roles = ["contributor", "reviewer"]
+roles = ["contributor", "senior_reviewer"]
 
 [people.carol]
 name = "Carol Expert"
@@ -163,28 +163,28 @@ reviewers = ["alice"]
         report = credits.compute(root)
         by_id = {s.person.id: s for s in report.standings}
 
-        self.assertAlmostEqual(by_id["alice"].track_a_points, 12.0)
-        self.assertAlmostEqual(by_id["alice"].review_credited, 4.0)
-        self.assertAlmostEqual(by_id["alice"].total_points, 16.0)
+        self.assertAlmostEqual(by_id["alice"].track_a_points, 1.8)
+        self.assertAlmostEqual(by_id["alice"].review_credited, 0.5)
+        self.assertAlmostEqual(by_id["alice"].total_points, 2.3)
         self.assertEqual(by_id["alice"].tier, "Contributors")
 
-        self.assertAlmostEqual(by_id["bob"].track_a_points, 8.0)
-        self.assertAlmostEqual(by_id["bob"].review_credited, 2.0)
-        self.assertAlmostEqual(by_id["bob"].total_points, 10.0)
-        self.assertEqual(by_id["bob"].tier, "Acknowledgements")
+        self.assertAlmostEqual(by_id["bob"].track_a_points, 1.2)
+        self.assertAlmostEqual(by_id["bob"].review_credited, 0.25)
+        self.assertAlmostEqual(by_id["bob"].total_points, 1.45)
+        self.assertEqual(by_id["bob"].tier, "Contributors")
 
-        self.assertAlmostEqual(by_id["lead-a"].track_a_points, 10.0)
-        self.assertAlmostEqual(by_id["lead-a"].review_credited, 4.0)
+        self.assertAlmostEqual(by_id["lead-a"].track_a_points, 1.5)
+        self.assertAlmostEqual(by_id["lead-a"].review_credited, 0.5)
         self.assertEqual(by_id["lead-a"].tier, "Project Leadership")
 
-        self.assertAlmostEqual(by_id["lead-b"].track_a_points, 10.0)
-        self.assertAlmostEqual(by_id["lead-b"].review_credited, 2.0)
+        self.assertAlmostEqual(by_id["lead-b"].track_a_points, 1.5)
+        self.assertAlmostEqual(by_id["lead-b"].review_credited, 0.25)
         self.assertEqual(by_id["lead-b"].tier, "Project Leadership")
 
         for row in report.tasks:
-            self.assertAlmostEqual(row.base_total, 10.0)
+            self.assertAlmostEqual(row.base_total, 1.5)
 
-    def test_track_b_six_plus_four_and_multi_splits(self):
+    def test_track_b_one_plus_half_and_multi_splits(self):
         root = self.repo()
         make_task(
             root,
@@ -199,13 +199,13 @@ reviewers = ["lead-b"]
         )
         report = credits.compute(root)
         by_id = {s.person.id: s for s in report.standings}
-        self.assertAlmostEqual(by_id["carol"].track_b_provider_points, 3.0)
-        self.assertAlmostEqual(by_id["bob"].track_b_provider_points, 3.0)
-        self.assertAlmostEqual(by_id["alice"].track_b_packager_points, 2.0)
-        self.assertAlmostEqual(by_id["lead-a"].track_b_packager_points, 2.0)
-        self.assertAlmostEqual(report.tasks[0].base_total, 10.0)
+        self.assertAlmostEqual(by_id["carol"].track_b_provider_points, 0.5)
+        self.assertAlmostEqual(by_id["bob"].track_b_provider_points, 0.5)
+        self.assertAlmostEqual(by_id["alice"].track_b_packager_points, 0.25)
+        self.assertAlmostEqual(by_id["lead-a"].track_b_packager_points, 0.25)
+        self.assertAlmostEqual(report.tasks[0].base_total, 1.5)
 
-    def test_review_eligibility_gate_and_sixteen_point_cap(self):
+    def test_invited_reviews_uncapped_without_merged_task_gate(self):
         root = self.repo()
         for idx in range(1, 11):
             make_task(
@@ -232,16 +232,18 @@ reviewers = ["lead-b"]
         by_id = {s.person.id: s for s in report.standings}
 
         self.assertTrue(by_id["alice"].review_eligible)
-        self.assertAlmostEqual(by_id["alice"].review_raw, 20.0)
-        self.assertAlmostEqual(by_id["alice"].review_credited, 16.0)
-        self.assertAlmostEqual(by_id["alice"].total_points, 26.0)
+        self.assertAlmostEqual(by_id["alice"].review_raw, 2.5)
+        self.assertAlmostEqual(by_id["alice"].review_credited, 2.5)
+        self.assertAlmostEqual(by_id["alice"].total_points, 4.0)
+        self.assertEqual(by_id["alice"].tier, "Core Contributors")
 
-        self.assertFalse(by_id["dave"].review_eligible)
-        self.assertAlmostEqual(by_id["dave"].review_raw, 20.0)
-        self.assertAlmostEqual(by_id["dave"].review_credited, 0.0)
-        self.assertAlmostEqual(by_id["dave"].review_pending, 16.0)
-        self.assertAlmostEqual(by_id["dave"].total_points, 0.0)
-        self.assertTrue(any("dave" in w and "pending eligibility" in w for w in report.warnings))
+        self.assertTrue(by_id["dave"].review_eligible)
+        self.assertAlmostEqual(by_id["dave"].review_raw, 2.5)
+        self.assertAlmostEqual(by_id["dave"].review_credited, 2.5)
+        self.assertAlmostEqual(by_id["dave"].review_pending, 0.0)
+        self.assertAlmostEqual(by_id["dave"].total_points, 2.5)
+        self.assertEqual(by_id["dave"].tier, "Contributors")
+        self.assertFalse(any("dave" in w for w in report.warnings))
 
     def test_bonus_proportional_explicit_and_self_approval_audit(self):
         root = self.repo()
@@ -256,7 +258,7 @@ packagers = ["lead-a"]
 reviewers = ["lead-b"]
 
 [metadata.credits.bonus]
-points = 4.0
+points = 0.5
 reason = "Weeks-scale offline simulator"
 approved_by = "lead-a"
 """,
@@ -271,7 +273,7 @@ authors = ["alice", "bob"]
 reviewers = ["lead-b"]
 
 [metadata.credits.bonus]
-points = 2.0
+points = 0.5
 reason = "Rare cross-domain toolchain"
 approved_by = "lead-b"
 recipients = [{ id = "alice", share = 0.75 }, { id = "bob", share = 0.25 }]
@@ -280,13 +282,13 @@ recipients = [{ id = "alice", share = 0.75 }, { id = "bob", share = 0.25 }]
         report = credits.compute(root)
         by_id = {s.person.id: s for s in report.standings}
 
-        self.assertAlmostEqual(by_id["carol"].bonus_points, 2.4)
-        self.assertAlmostEqual(by_id["lead-a"].bonus_points, 1.6)
+        self.assertAlmostEqual(by_id["carol"].bonus_points, round(0.5 * (1.0 / 1.5), 6))
+        self.assertAlmostEqual(by_id["lead-a"].bonus_points, round(0.5 * (0.5 / 1.5), 6))
         self.assertEqual(by_id["lead-a"].self_approved_bonus_tasks, ["tb-bonus-prop"])
-        self.assertTrue(any("tb-bonus-prop" in w and "self" not in w.lower() or "beneficiary" in w for w in report.warnings))
+        self.assertTrue(any("tb-bonus-prop" in w and "beneficiary" in w for w in report.warnings))
 
-        self.assertAlmostEqual(by_id["alice"].bonus_points, 1.5)
-        self.assertAlmostEqual(by_id["bob"].bonus_points, 0.5)
+        self.assertAlmostEqual(by_id["alice"].bonus_points, 0.375)
+        self.assertAlmostEqual(by_id["bob"].bonus_points, 0.125)
 
     def test_tiers_leadership_separation_opt_out_and_candidates(self):
         root = self.repo(
@@ -417,7 +419,7 @@ reviewers = ["lead-a"]
         self.assertIn("## Project Leadership", md)
         self.assertIn("| Name | Affiliations | Role |", md)
         self.assertNotIn("## Affiliations", md)
-        self.assertIn("## Contributors (≥ 12 pts)", md)
+        self.assertIn("## Contributors (≥ 1 credit)", md)
         self.assertIn("Carol Expert", md)
         self.assertIn("Delta Univ; Gamma Inst", md)
 
@@ -428,13 +430,13 @@ reviewers = ["lead-a"]
         self.assertFalse(by_json["lead-a"]["scored"])
         self.assertIsNone(by_json["lead-a"]["points"])
         self.assertTrue(by_json["carol"]["scored"])
-        self.assertAlmostEqual(by_json["carol"]["points"]["total"], 12.0)
+        self.assertAlmostEqual(by_json["carol"]["points"]["total"], 2.0)
 
         people_rows = list(csv.DictReader(io.StringIO((out_dir / "credits_people.csv").read_text(encoding="utf-8"))))
         self.assertEqual(len(people_rows), 3)
         csv_by_id = {r["id"]: r for r in people_rows}
         self.assertEqual(csv_by_id["lead-a"]["total_points"], "")
-        self.assertEqual(csv_by_id["carol"]["total_points"], "12")
+        self.assertEqual(csv_by_id["carol"]["total_points"], "2")
 
         tex = (out_dir / "authors.tex").read_text(encoding="utf-8")
         self.assertIn(r"\textbf{Project Leadership}", tex)
@@ -515,7 +517,6 @@ reviewers = ["dave"]
         self.assertAlmostEqual(by_id["bob"].track_a_points, 0.0)
         self.assertEqual(by_id["bob"].merged_tasks, [])
         self.assertEqual(by_id["bob"].lite_tasks, ["easy-lite"])
-        self.assertFalse(by_id["bob"].review_eligible)
         self.assertEqual(by_id["bob"].tier, "Acknowledgements")
         self.assertEqual([s.person.id for s in report.acknowledgements], ["bob"])
         self.assertEqual(report.core, [])
@@ -576,7 +577,8 @@ class CreditsValidation(Scratch):
             ("email-field", BASE_REGISTRY + '\n[people.leak]\nname = "Leak"\nemail = "a@b.com"\naffiliations = ["X"]\n'),
             ("duplicate-github", BASE_REGISTRY + '\n[people.dup]\nname = "Dup"\ngithub = "Alice-Dev"\naffiliations = ["X"]\n'),
             ("bad-orcid", BASE_REGISTRY.replace("0009-0001-2345-6789", "not-an-orcid")),
-            ("non-conserved-rules", BASE_REGISTRY.replace("track_b_packager_points = 4.0", "track_b_packager_points = 5.0")),
+            ("non-conserved-rules", BASE_REGISTRY.replace("track_b_packager_points = 0.5", "track_b_packager_points = 0.75")),
+            ("negative-review-cap", BASE_REGISTRY.replace("review_cap = 0.0", "review_cap = -1.0")),
         )
         for label, content in bad_cases:
             with self.subTest(case=label):
@@ -595,9 +597,11 @@ class CreditsValidation(Scratch):
             ("self-review", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\nreviewers = ['alice']\n"),
             ("tb-overlap", "[metadata.credits]\ntrack = 'track-b'\nproviders = ['alice']\npackagers = ['alice']\n"),
             ("unregistered-person", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['ghost']\n"),
-            ("bonus-too-high", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 5.0\nreason = 'big'\napproved_by = 'lead-a'\n"),
-            ("bonus-non-maintainer", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 2.0\nreason = 'big'\napproved_by = 'bob'\n"),
-            ("bonus-outsider", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 2.0\nreason = 'big'\napproved_by = 'lead-a'\nrecipients = ['bob']\n"),
+            ("unauthorized-packager", "[metadata.credits]\ntrack = 'track-b'\nproviders = ['carol']\npackagers = ['bob']\n"),
+            ("unauthorized-reviewer", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\nreviewers = ['carol']\n"),
+            ("bonus-too-high", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 1.0\nreason = 'big'\napproved_by = 'lead-a'\n"),
+            ("bonus-non-maintainer", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 0.5\nreason = 'big'\napproved_by = 'bob'\n"),
+            ("bonus-outsider", "[metadata.credits]\ntrack = 'track-a'\nauthors = ['alice']\n[metadata.credits.bonus]\npoints = 0.5\nreason = 'big'\napproved_by = 'lead-a'\nrecipients = ['bob']\n"),
         )
         for label, block in cases:
             with self.subTest(case=label):
@@ -616,7 +620,7 @@ track = "track-a"
 authors = ["alice"]
 
 [metadata.credits.bonus]
-points = 2.0
+points = 0.5
 reason = "Should be forbidden on lite"
 approved_by = "lead-a"
 """,

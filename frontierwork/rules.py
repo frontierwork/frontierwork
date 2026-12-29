@@ -35,7 +35,7 @@ _TASK = {
     "config-release-directory": "a task under examples/ has release format-example; under tasks/ has candidate or admitted; under lite/ has lite",
     "config-packages": "[metadata].packages lists ids of directories under images/linux/packages/; add the package there first",
     "config-healthcheck": "[environment.healthcheck].command is /opt/fw-env/ready.sh when environment/ready.sh exists and is absent otherwise",
-    "config-credits": "[metadata.credits] follows the 10-point conservation rules and references registered people in contributors.toml; required on admitted tasks, optional on lite tasks (0 pts, no bonus)",
+    "config-credits": "[metadata.credits] follows the 1.5-credit conservation and controlled role rules and references registered people in contributors.toml; required on admitted tasks, optional on lite tasks (0 credits, no bonus)",
     "env-workspace": "environment/workspace/ holds the working directory as it stood when the request arrived",
     "env-no-tests-image": "tests/ has no Dockerfile; constraints are checked in the container the agent used",
     "env-entries": "environment/ holds only Dockerfile, .dockerignore, entrypoint.sh, workspace/ and the pair setup.sh and ready.sh; software goes into images/linux/packages/",
