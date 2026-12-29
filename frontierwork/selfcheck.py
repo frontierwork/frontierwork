@@ -320,6 +320,7 @@ def _check_git_tracked_data(report, root: Path) -> None:
         capture_output=True,
     )
     if done.returncode != 0:
+        report.add("data-ignore", root, "git ls-files failed while verifying tracked payloads")
         return
     for raw in done.stdout.split(b"\0"):
         if not raw:

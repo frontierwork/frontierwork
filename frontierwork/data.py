@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import spec
 
@@ -52,7 +52,7 @@ def store_root(root: Path = spec.REPO_ROOT) -> Path:
 
 def cache_dir_for(task_id: str, root: Path = spec.REPO_ROOT, source_repo: str | None = None) -> Path:
     base = store_root(root) / task_id
-    if source_repo and source_repo not in {default_repo(), default_admit_repo(), DEFAULT_REPO, DEFAULT_ADMIT_REPO}:
+    if source_repo and source_repo not in {DEFAULT_REPO, DEFAULT_ADMIT_REPO}:
         tag = hashlib.sha256(source_repo.encode("utf-8")).hexdigest()[:12]
         return base / "sources" / tag
     return base
@@ -303,9 +303,16 @@ def extract_archive(archive_path: Path, dest_dir: Path, *, allowed_parts: list[s
             for member in tar:
                 if member.issym() or member.islnk() or not member.isfile():
                     raise spec.TaskError(f"unexpected non-regular entry in archive: {member.name}")
-                clean_name = member.name.lstrip("./")
-                if not clean_name or clean_name.startswith("/") or ".." in Path(clean_name).parts:
-                    raise spec.TaskError(f"path traversal detected in archive entry: {member.name}")
+                raw_name = member.name
+                if not raw_name or raw_name.startswith("/") or "\\" in raw_name:
+                    raise spec.TaskError(f"path traversal detected in archive entry: {raw_name}")
+                posix = PurePosixPath(raw_name)
+                if posix.is_absolute() or ".." in posix.parts:
+                    raise spec.TaskError(f"path traversal detected in archive entry: {raw_name}")
+                norm_parts = [seg for seg in posix.parts if seg not in ("", ".")]
+                if not norm_parts:
+                    raise spec.TaskError(f"invalid empty archive entry: {raw_name}")
+                clean_name = "/".join(norm_parts)
                 if clean_name in seen:
                     raise spec.TaskError(f"duplicate entry in archive: {clean_name}")
                 seen.add(clean_name)
@@ -506,12 +513,15 @@ def _validate_remote_manifest(remote: dict, task_id: str, needed: list[str], tar
         entry = archives[name]
         if not spec.SHA256_RE.match(str(entry.get("sha256", ""))):
             raise spec.TaskError(f"remote {task_id}/{ARCHIVE_MANIFEST} has invalid sha256 for {name}")
+        raw_bytes = entry.get("bytes")
+        if not isinstance(raw_bytes, int) or isinstance(raw_bytes, bool) or raw_bytes <= 0:
+            raise spec.TaskError(f"remote {task_id}/{ARCHIVE_MANIFEST} has non-positive bytes for {name}")
         declared = entry.get("parts")
-        if not isinstance(declared, list) or not declared:
-            raise spec.TaskError(f"remote {task_id}/{ARCHIVE_MANIFEST} has empty parts list for {name}")
-        for rel in declared:
-            if not part_matches_archive(rel, name):
-                raise spec.TaskError(f"remote {task_id}/{ARCHIVE_MANIFEST} declares cross-tier part {rel!r} in {name}")
+        expected_tier_parts = sorted(rel for rel in recorded_parts if part_matches_archive(rel, name))
+        if not isinstance(declared, list) or sorted(declared) != expected_tier_parts:
+            raise spec.TaskError(
+                f"remote {task_id}/{ARCHIVE_MANIFEST} archive {name} parts {declared!r} != expected {expected_tier_parts!r}"
+            )
     for rel in target_parts:
         if remote_parts.get(rel, {}).get("sha256") != recorded_parts[rel]["sha256"]:
             raise spec.TaskError(f"remote {task_id}/{rel} sha256 does not match {MANIFEST}")
@@ -567,7 +577,7 @@ def _prepare_archives(task_id: str, needed: list[str], target_parts: list[str], 
             return paths, cached
 
     token = _hf_token()
-    target_dir = cache_dir if revision == "main" else work_dir / "dl"
+    target_dir = cache_dir if (revision == "main" and not force_remote) else work_dir / "dl"
     manifest_tmp = work_dir / manifest_filename
     _download(_resolve_url(repo_id, revision, task_id, ARCHIVE_MANIFEST), manifest_tmp, token, opener)
     remote = _read_archive_manifest(work_dir, manifest_filename)
@@ -578,7 +588,7 @@ def _prepare_archives(task_id: str, needed: list[str], target_parts: list[str], 
     for name in needed:
         expected_sha = remote["archives"][name]["sha256"]
         dest = target_dir / name
-        if not (dest.is_file() and file_sha256(dest) == expected_sha):
+        if force_remote or not (dest.is_file() and file_sha256(dest) == expected_sha):
             _download(_resolve_url(repo_id, revision, task_id, name), dest, token, opener)
             if file_sha256(dest) != expected_sha:
                 dest.unlink(missing_ok=True)
@@ -594,8 +604,6 @@ def _resolve_tier_repos(repo_id: str | None, admit_repo_id: str | None,
                         staging_repo: str | None = None) -> tuple[str, str, bool]:
     if staging_repo:
         return staging_repo, staging_repo, False
-    if repo_id and not admit_repo_id:
-        return repo_id, repo_id, False
     rt = repo_id or default_repo()
     ad = admit_repo_id or default_admit_repo()
     return rt, ad, (rt != ad)

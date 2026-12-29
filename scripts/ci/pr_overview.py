@@ -316,7 +316,7 @@ def parse_hf_reference(pr_body: str) -> tuple[str, str, int | None]:
 
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 EXPLICIT_REPO_PR_RE = re.compile(
-    r"(frontierwork/frontierwork-(?:data|reference))[^\n`]{0,120}?(?:refs/pr/|/discussions/)(\d+)\b"
+    r"(frontierwork/frontierwork-(?:data|reference))(?:(?!frontierwork/frontierwork-)[^\n]){0,140}?(?:refs/pr/|/discussions/)(\d+)\b"
 )
 
 def _strip_comments_and_blocks(text: str) -> str:
