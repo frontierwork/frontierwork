@@ -14,15 +14,21 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from common import (
     ensure_canary,
+    evaluate_pr_reviews,
+    evaluate_required_checks,
     extract_proposer_handle,
     gh_api,
     is_maintainer,
+    list_open_pulls,
     parse_kv_args,
     parse_slash_command,
     scrub_secrets,
+    set_pr_state_label,
     upsert_sticky_comment,
 )
 import discord_notify
+import pr_overview
+import proposal_gate
 import reviewer_assign
 import rubric_review
 
@@ -125,6 +131,8 @@ def _run_screen(
             effort=effort,
         )
         highlights = (result.get("clarifications") or [])[:3] or (result.get("engineering_risks") or [])[:3]
+        pot_info = result.get("frontier_potential") or {}
+        pot_label = rubric_review.FRONTIER_POTENTIAL_BADGES.get(pot_info.get("rating", "uncertain"), "⚪ **Uncertain**")
         fit_info = result.get("author_fit") or {}
         fit_label = rubric_review.AUTHOR_FIT_BADGES.get(fit_info.get("rating", "unknown"), "⚪ **Unknown**")
         coi_info = result.get("coi") or {}
@@ -134,6 +142,7 @@ def _run_screen(
             "track": result["track"],
             "domain": result["domain"],
             "summary": result["summary"][:600],
+            "frontier_potential": pot_label,
             "author_fit": fit_label,
             "coi": coi_label,
             "highlights": [h[:240] for h in highlights],
@@ -147,6 +156,7 @@ def _run_screen(
             track=result["track"],
             domain=result["domain"],
             summary=result["summary"],
+            frontier_potential=pot_label,
             author_fit=fit_label,
             coi=coi_label,
             assigned_reviewers=current_assignees,
@@ -194,6 +204,55 @@ def _run_screen(
         return 0
 
 
+def _refresh_linked_prs_proposal_gate(
+    repo: str,
+    issue_number: int,
+    token: str,
+    *,
+    run_url: str = "",
+    base_root: Path = SCRIPT_DIR.parents[1],
+    api_fn=None,
+) -> list[dict]:
+    call = api_fn or gh_api
+    refreshed: list[dict] = []
+    for pr in list_open_pulls(repo, token, api_fn=call):
+        pr_body = str(pr.get("body") or "")
+        linked_nums = pr_overview.extract_proposal_issue_numbers(pr_body, repo=repo)
+        if issue_number not in linked_nums:
+            continue
+        res = proposal_gate.publish_proposal_gate(
+            repo=repo,
+            pr=pr,
+            token=token,
+            base_root=base_root,
+            run_url=run_url,
+            api_fn=call,
+        )
+        pr_number = int(pr.get("number") or 0)
+        head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+        if pr_number > 0 and not pr.get("draft"):
+            current = {
+                str(lbl.get("name", ""))
+                for lbl in (pr.get("labels") or [])
+                if isinstance(lbl, dict)
+            }
+            if res["ok"] and "waiting on author" in current and head_sha:
+                chk = evaluate_required_checks(
+                    repo,
+                    head_sha,
+                    token,
+                    api_fn=call,
+                    required=(("check", ("check",)),),
+                )
+                rev = evaluate_pr_reviews(repo, pr_number, token, api_fn=call)
+                if chk["ok"] and (not rev["available"] or not rev["changes_requested_by"]):
+                    set_pr_state_label(repo, pr_number, "waiting on reviewer", token, api_fn=call)
+            elif not res["ok"]:
+                set_pr_state_label(repo, pr_number, "waiting on author", token, api_fn=call)
+        refreshed.append(res)
+    return refreshed
+
+
 def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token: str) -> int:
     issue_number = int(issue["number"])
     title = str(issue.get("title") or "")
@@ -206,6 +265,11 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
     _add_labels(repo, issue_number, ["proposal:accepted"], token)
     _remove_label(repo, issue_number, "proposal:revise", token)
     _remove_label(repo, issue_number, "proposal:closed", token)
+
+    run_url = ""
+    if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
+        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    _refresh_linked_prs_proposal_gate(repo, issue_number, token, run_url=run_url)
 
     proposer = extract_proposer_handle(body)
     comment_body = ensure_canary(
@@ -224,6 +288,7 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
         track=track,
         domain=saved.get("domain") or _extract_domain_from_body(body) or "Approved Proposal",
         summary=f"Approved by @{actor}" + (f" · paired with {assignee}" if assignee else ""),
+        frontier_potential=saved.get("frontier_potential", ""),
         author_fit=saved.get("author_fit", ""),
         coi=saved.get("coi", ""),
         assigned_reviewers=current_assignees,
@@ -247,6 +312,11 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
     _remove_label(repo, issue_number, "proposal:accepted", token)
     _remove_label(repo, issue_number, "proposal:revise", token)
 
+    run_url = ""
+    if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
+        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    _refresh_linked_prs_proposal_gate(repo, issue_number, token, run_url=run_url)
+
     proposer = extract_proposer_handle(body)
     comment_body = ensure_canary(rubric_review.render_decline_comment(reason, proposer=proposer))
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
@@ -263,6 +333,7 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
         track=track,
         domain=saved.get("domain") or _extract_domain_from_body(body) or "Closed Proposal",
         summary=reason or f"Declined by @{actor}.",
+        frontier_potential=saved.get("frontier_potential", ""),
         author_fit=saved.get("author_fit", ""),
         coi=saved.get("coi", ""),
         assigned_reviewers=current_assignees,
@@ -332,6 +403,7 @@ def _handle_assign(repo: str, issue: dict, tokens: list[str], actor: str, token:
             track=saved.get("track") or track,
             domain=domain,
             summary=saved.get("summary") or f"Assigned to {assigned_text} for Stage 1 proposal review.",
+            frontier_potential=saved.get("frontier_potential", ""),
             author_fit=saved.get("author_fit", ""),
             coi=saved.get("coi", ""),
             assigned_reviewers=result.get("current_assignees") or result["assigned"],
@@ -367,6 +439,7 @@ def _handle_unassign(repo: str, issue: dict, tokens: list[str], actor: str, toke
             track=saved.get("track") or track,
             domain=saved.get("domain") or _extract_domain_from_body(body) or "Unclassified",
             summary=saved.get("summary") or f"Updated proposal reviewer assignment on #{issue_number}.",
+            frontier_potential=saved.get("frontier_potential", ""),
             author_fit=saved.get("author_fit", ""),
             coi=saved.get("coi", ""),
             assigned_reviewers=result.get("current_assignees") or [],

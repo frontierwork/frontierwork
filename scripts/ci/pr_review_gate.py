@@ -25,7 +25,7 @@ import pr_overview
 import reviewer_assign
 
 RUBRIC_MARKER = "<!-- frontierwork-pr-rubric-review -->"
-TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+TASK_PATH_RE = pr_overview.TASK_PATH_RE
 ALLOWED_AGENTS = frozenset({"codex", "claude-code", "terminus-2", "gemini-cli"})
 ALLOWED_EFFORTS = frozenset({"", "low", "medium", "high", "xhigh", "max"})
 
@@ -48,6 +48,13 @@ def normalize_model_for_agent(agent: str, model: str) -> str:
         if low.startswith("gemini-"):
             return f"gemini/{slug}"
     return slug
+
+
+def _write_summary(lines: list[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines).rstrip() + "\n")
 
 
 def _write_output(values: dict[str, str]) -> None:
@@ -85,23 +92,26 @@ def _detect_single_task(
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
     if not task_ids:
-        return "", "No files under `tasks/<task-id>/` modified in this PR."
+        return "", "No files under `tasks/<task-id>/` or `lite/<task-id>/` modified in this PR."
+    roots = pr_overview.task_roots_in_files(files)
     if pr_kind == "new task":
         new_ids, _, disallowed = pr_overview.split_new_and_sibling_tasks(files, task_ids, existing)
         if len(new_ids) != 1:
-            joined = ", ".join(f"tasks/{t}" for t in new_ids)
+            joined = ", ".join(f"{roots.get(t, 'tasks')}/{t}" for t in new_ids)
             return "", f"PR adds multiple new tasks ({joined}); split into one task per PR."
         if disallowed:
             bad_desc = "; ".join(
-                f"tasks/{tid} ({', '.join(paths[:4])})"
+                f"{roots.get(tid, 'tasks')}/{tid} ({', '.join(paths[:4])})"
                 for tid, paths in sorted(disallowed.items())
             )
             return "", f"PR modifies non-readmission files on existing sibling tasks ({bad_desc}); split into one task per PR."
-        return f"tasks/{new_ids[0]}", ""
+        tid = new_ids[0]
+        return f"{roots.get(tid, 'tasks')}/{tid}", ""
     if len(task_ids) > 1:
-        joined = ", ".join(f"tasks/{t}" for t in task_ids)
+        joined = ", ".join(f"{roots.get(t, 'tasks')}/{t}" for t in task_ids)
         return "", f"PR modifies multiple tasks ({joined}); split into one task per PR."
-    return f"tasks/{task_ids[0]}", ""
+    tid = task_ids[0]
+    return f"{roots.get(tid, 'tasks')}/{tid}", ""
 
 
 def main() -> int:
@@ -236,18 +246,20 @@ def main() -> int:
     run_url = ""
     if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
         run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    placeholder = (
-        f"{RUBRIC_MARKER}\n"
-        f"### FrontierWork Task Implementation Review — `{task_path}` ⏳\n\n"
-        f"Running Harbor rubric check (`agent={agent}`, `model={model}`, `effort={effort or 'default'}`) on `{head_sha[:7]}`...\n\n"
-        + (f"<sub>[Workflow run]({run_url})</sub>\n" if run_url else "")
-    )
-    upsert_sticky_comment(repo, pr_number, RUBRIC_MARKER, placeholder, token)
+    summary_lines = [
+        f"### FrontierWork Task Implementation Review — `{task_path}` ⏳",
+        "",
+        f"Running Harbor rubric check on PR #{pr_number} (`agent={agent}`, `model={model}`, `effort={effort or 'default'}`) at `{head_sha[:7]}`...",
+    ]
+    if run_url:
+        summary_lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
+    _write_summary(summary_lines)
 
     _write_output({
         "should_run": "true",
         "pr_number": str(pr_number),
         "head_sha": head_sha,
+        "head_short": head_sha[:7],
         "task_path": task_path,
         "agent": agent,
         "model": model,

@@ -2,30 +2,25 @@ name: Proposal Gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
-  issues: read
-  pull-requests: read
 
 concurrency:
   group: proposal-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  proposal-gate:
+  gate-trigger:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.base_ref }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Enforce approved proposal for new task PRs
+      - name: Record PR lifecycle event for trusted gate evaluation
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 -B scripts/ci/proposal_gate.py
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf 'Triggered gate evaluation for PR #%s (%s, draft=%s, sha=%s)\n' "${PR_NUMBER}" "${PR_ACTION}" "${PR_DRAFT}" "${HEAD_SHA}"

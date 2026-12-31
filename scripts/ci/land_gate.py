@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -16,7 +18,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import USER_AGENT, gh_api
+from common import USER_AGENT, gh_api, publish_check_run, resolve_workflow_run_prs
 import pr_overview
 
 RUNTIME_PARTS = ("environment/workspace", "tests/data")
@@ -81,13 +83,14 @@ def _new_task_ids(files: list[dict], task_ids: list[str], existing: set[str]) ->
     return new_ids
 
 
-def _required_hf_paths(task_id: str, data_json: dict) -> tuple[bool, list[str], str]:
+def _required_hf_paths(task_id: str, data_json: dict, *, task_root: str = "tasks") -> tuple[bool, list[str], str]:
+    task_path = f"{task_root}/{task_id}"
     parts = data_json.get("parts")
     if not isinstance(parts, dict) or not parts:
-        return False, [], f"❌ Malformed `tasks/{task_id}/data.json` (missing non-empty `parts`)"
+        return False, [], f"❌ Malformed `{task_path}/data.json` (missing non-empty `parts`)"
     for rel, entry in sorted(parts.items()):
         if not isinstance(entry, dict) or not str(entry.get("sha256") or "").strip():
-            return False, [], f"❌ Malformed `tasks/{task_id}/data.json` (missing `sha256` for `{rel}`)"
+            return False, [], f"❌ Malformed `{task_path}/data.json` (missing `sha256` for `{rel}`)"
     paths = [f"{task_id}/manifest.json"]
     if any(rel in RUNTIME_PARTS for rel in parts):
         paths.append(f"{task_id}/runtime.tar.zst")
@@ -101,9 +104,10 @@ def _verify_hf_main_tree_fallback(
     data_json: dict,
     hf_repo: str,
     *,
+    task_root: str = "tasks",
     opener=None,
 ) -> tuple[bool, str]:
-    parts_ok, required_paths, parts_err = _required_hf_paths(task_id, data_json)
+    parts_ok, required_paths, parts_err = _required_hf_paths(task_id, data_json, task_root=task_root)
     if not parts_ok:
         return False, parts_err
     url = f"{pr_overview.HF_ENDPOINT}/api/datasets/{hf_repo}/tree/main/{urllib.parse.quote(task_id, safe='')}"
@@ -146,6 +150,7 @@ def _verify_hf_main(
     task_id: str,
     data_json: dict,
     *,
+    task_root: str = "tasks",
     hf_repo: str = pr_overview.DEFAULT_HF_REPO,
     hf_token: str = "",
     is_fork: bool = False,
@@ -172,7 +177,7 @@ def _verify_hf_main(
     if ok:
         return True, msg
     if is_fork and not hf_token and probe_state["http_error"] in (401, 403):
-        return _verify_hf_main_tree_fallback(task_id, data_json, hf_repo, opener=raw_open)
+        return _verify_hf_main_tree_fallback(task_id, data_json, hf_repo, task_root=task_root, opener=raw_open)
     return False, msg
 
 
@@ -183,37 +188,44 @@ def _check_task_land_ready(
     gh_token: str,
     hf_token: str,
     *,
+    task_root: str = "tasks",
     is_fork: bool = False,
     api_fn=None,
     hf_opener=None,
 ) -> dict:
     call = api_fn or gh_api
+    task_path = f"{task_root}/{task_id}"
+    expected_release = "lite" if task_root == "lite" else "admitted"
+    release_value = ""
+    api_error = False
     t_status, toml_text, t_err = _fetch_file_strict(
-        repo, f"tasks/{task_id}/task.toml", head_sha, gh_token, api_fn=call
+        repo, f"{task_path}/task.toml", head_sha, gh_token, api_fn=call
     )
     if t_status == "missing":
         release_ok = False
-        release_msg = f"❌ Missing `tasks/{task_id}/task.toml` at `{head_sha[:7]}`"
+        release_msg = f"❌ Missing `{task_path}/task.toml` at `{head_sha[:7]}`"
     elif t_status == "error" or toml_text is None:
         release_ok = False
-        release_msg = f"❌ {t_err or f'Could not fetch `tasks/{task_id}/task.toml`'}"
+        api_error = True
+        release_msg = f"❌ {t_err or f'Could not fetch `{task_path}/task.toml`'}"
     else:
         try:
             cfg = tomllib.loads(toml_text)
             release = str((cfg.get("metadata") or {}).get("release") or "")
-            if release == "admitted":
+            release_value = release
+            if release == expected_release:
                 release_ok = True
-                release_msg = '✅ `metadata.release = "admitted"`'
+                release_msg = f'✅ `metadata.release = "{expected_release}"`'
             else:
                 shown = release or "missing"
                 release_ok = False
-                release_msg = f'❌ `metadata.release = "{shown}"` (expected `"admitted"`)'
+                release_msg = f'❌ `metadata.release = "{shown}"` (expected `"{expected_release}"`)'
         except Exception as exc:
             release_ok = False
-            release_msg = f"❌ Failed to parse `tasks/{task_id}/task.toml` ({type(exc).__name__})"
+            release_msg = f"❌ Failed to parse `{task_path}/task.toml` ({type(exc).__name__})"
 
     d_status, data_text, d_err = _fetch_file_strict(
-        repo, f"tasks/{task_id}/data.json", head_sha, gh_token, api_fn=call
+        repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=call
     )
     if d_status == "missing":
         has_data = False
@@ -222,7 +234,8 @@ def _check_task_land_ready(
     elif d_status == "error" or data_text is None:
         has_data = True
         hf_ok = False
-        hf_msg = f"❌ {d_err or f'Could not fetch `tasks/{task_id}/data.json`'}"
+        api_error = True
+        hf_msg = f"❌ {d_err or f'Could not fetch `{task_path}/data.json`'}"
     else:
         has_data = True
         try:
@@ -232,6 +245,7 @@ def _check_task_land_ready(
             hf_ok, hf_msg = _verify_hf_main(
                 task_id,
                 dobj,
+                task_root=task_root,
                 hf_repo=pr_overview.DEFAULT_HF_REPO,
                 hf_token=hf_token,
                 is_fork=is_fork,
@@ -239,10 +253,15 @@ def _check_task_land_ready(
             )
         except Exception as exc:
             hf_ok = False
-            hf_msg = f"❌ Malformed `tasks/{task_id}/data.json` ({type(exc).__name__})"
+            hf_msg = f"❌ Malformed `{task_path}/data.json` ({type(exc).__name__})"
 
     return {
         "task_id": task_id,
+        "task_root": task_root,
+        "task_path": task_path,
+        "expected_release": expected_release,
+        "release_value": release_value,
+        "api_error": api_error,
         "ok": release_ok and hf_ok,
         "release_ok": release_ok,
         "release_msg": release_msg,
@@ -271,16 +290,25 @@ def run_gate(
             "ok": False,
             "pr_kind": "unknown",
             "task_ids": [],
+            "task_paths": [],
             "results": [],
             "error": files_err,
         }
-    existing = pr_overview.existing_tasks_on_base(base_root)
+    existing_roots = pr_overview.existing_task_roots_on_base(base_root)
+    existing = set(existing_roots)
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
-    if pr_kind != "new task":
+    roots = pr_overview.task_roots_in_files(files)
+    moved_tids = [
+        tid
+        for tid in task_ids
+        if tid in existing_roots and roots.get(tid) and roots[tid] != existing_roots[tid]
+    ]
+    if pr_kind != "new task" and not moved_tids:
         return {
             "ok": True,
             "pr_kind": pr_kind,
             "task_ids": task_ids,
+            "task_paths": [f"{roots.get(tid, 'tasks')}/{tid}" for tid in task_ids],
             "results": [],
             "error": "",
         }
@@ -289,10 +317,11 @@ def run_gate(
             "ok": False,
             "pr_kind": pr_kind,
             "task_ids": task_ids,
+            "task_paths": [f"{roots.get(tid, 'tasks')}/{tid}" for tid in task_ids],
             "results": [],
             "error": "Missing `head_sha` on pull request",
         }
-    new_tids = _new_task_ids(files, task_ids, existing)
+    target_tids = _new_task_ids(files, task_ids, existing) if pr_kind == "new task" else moved_tids
     results = [
         _check_task_land_ready(
             repo,
@@ -300,70 +329,231 @@ def run_gate(
             head_sha,
             token,
             hf_token,
+            task_root=roots.get(tid, "tasks"),
             is_fork=is_fork,
             api_fn=call,
             hf_opener=hf_opener,
         )
-        for tid in new_tids
+        for tid in target_tids
     ]
     all_ok = bool(results) and all(item["ok"] for item in results)
     return {
         "ok": all_ok,
         "pr_kind": pr_kind,
-        "task_ids": new_tids,
+        "task_ids": target_tids,
+        "task_paths": [item["task_path"] for item in results],
         "results": results,
         "error": "",
     }
 
 
-def render_summary(res: dict) -> list[str]:
+def classify_land_gate_outcome(res: dict, *, is_draft: bool, strict: bool = False) -> tuple[str, bool, str]:
+    if res.get("error"):
+        return "failure", True, "Land gate error"
+    if res.get("ok"):
+        return "success", False, f"Land gate passed ({res.get('pr_kind') or 'ok'})"
+    results = res.get("results") or []
+    if any(item.get("api_error") for item in results):
+        return "failure", True, "Land gate API error"
+    if strict:
+        return "failure", True, "Land gate failed during /land"
+    if is_draft:
+        return "action_required", False, "Locked until /land (draft PR)"
+    entered_landing = any(
+        str(item.get("release_value") or "") in ("admitted", "lite")
+        for item in results
+    )
+    if entered_landing:
+        return "failure", True, "Land gate failed (release set without HF main parity)"
+    return "action_required", False, "Locked until /land completes (candidate task)"
+
+
+def render_summary(res: dict, *, conclusion: str = "", is_draft: bool | None = None, run_url: str = "") -> list[str]:
     pr_kind = str(res.get("pr_kind") or "unknown")
-    task_ids = res.get("task_ids") or []
-    tasks_note = ", ".join(f"`tasks/{t}`" for t in task_ids) if task_ids else "none"
+    task_paths = res.get("task_paths") or [f"tasks/{t}" for t in (res.get("task_ids") or [])]
+    tasks_note = ", ".join(f"`{p}`" for p in task_paths) if task_paths else "none"
     lines = [
         "### Land Gate",
         "",
         f"- **PR Kind**: `{pr_kind}`",
         f"- **Affected Tasks**: {tasks_note}",
     ]
+    if is_draft is not None:
+        lines.append(f"- **Draft**: `{'true' if is_draft else 'false'}`")
+    if conclusion:
+        lines.append(f"- **Check Conclusion**: `{conclusion}`")
     if res.get("error"):
         lines.append(f"- **Result**: ❌ Blocked ({res['error']})")
+        if run_url:
+            lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
         return lines
-    if pr_kind != "new task":
+    if not res.get("results"):
         lines.append("- **Result**: ✅ Not a `new task` PR (raw merge allowed once required checks pass)")
+        if run_url:
+            lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
         return lines
-    lines.append(
-        "- **Result**: "
-        + ("✅ Ready to merge (all new tasks admitted and verified on HF `main`)" if res.get("ok") else "❌ Locked until `/land` completes")
-    )
+    if res.get("ok"):
+        result_text = "✅ Ready to merge (release verified and matched on HF `main`)"
+    elif conclusion == "action_required":
+        result_text = "⏳ Locked until `/land` completes (expected `candidate` / draft review stage)"
+    else:
+        result_text = "❌ Locked until `/land` completes"
+    lines.append(f"- **Result**: {result_text}")
     lines.extend([
         "",
         "| Task | `task.toml` Release | HF `main` Parity | Status |",
         "|---|---|---|---|",
     ])
     for item in res.get("results") or []:
+        tpath = item.get("task_path") or f"tasks/{item['task_id']}"
         lines.append(
-            f"| `tasks/{item['task_id']}` | {item['release_msg']} | {item['hf_msg']} | {'✅' if item['ok'] else '❌'} |"
+            f"| `{tpath}` | {item['release_msg']} | {item['hf_msg']} | {'✅' if item['ok'] else '❌'} |"
         )
     if not res.get("ok"):
         lines.extend([
             "",
             "Raw **Merge** is intentionally locked for `new task` PRs until reviewer `APPROVE` -> provider `/confirm` -> "
-            "Maintainer `/land` merges external data onto `frontierwork/frontierwork-data` `main` and flips "
-            '`[metadata].release = "admitted"`.',
+            "Maintainer `/land` (Core `tasks/`, `release = \"admitted\"`) or `/land --lite` (Lite `lite/`, `release = \"lite\"`, 0 pts) "
+            "merges external data onto `frontierwork/frontierwork-data` `main` and updates release metadata.",
         ])
+    if run_url:
+        lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
     return lines
 
 
-def main() -> int:
+def publish_land_gate(
+    *,
+    repo: str,
+    pr: dict,
+    token: str,
+    hf_token: str = "",
+    strict: bool = False,
+    base_root: Path = REPO_ROOT,
+    run_url: str = "",
+    api_fn=None,
+    hf_opener=None,
+    sleep_fn=time.sleep,
+) -> dict:
+    call = api_fn or gh_api
+    pr_number = int(pr.get("number") or 0)
+    head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+    is_draft = bool(pr.get("draft"))
+    is_fork = _is_fork_pr(repo, pr)
+
+    res = run_gate(
+        repo=repo,
+        pr_number=pr_number,
+        head_sha=head_sha,
+        token=token,
+        hf_token=hf_token,
+        is_fork=is_fork,
+        base_root=base_root,
+        api_fn=call,
+        hf_opener=hf_opener,
+    )
+    conclusion, should_fail_workflow, title = classify_land_gate_outcome(res, is_draft=is_draft, strict=strict)
+    summary_lines = render_summary(res, conclusion=conclusion, is_draft=is_draft, run_url=run_url)
+    res["pr_number"] = pr_number
+    res["head_sha"] = head_sha
+    res["is_draft"] = is_draft
+    res["conclusion"] = conclusion
+    res["should_fail_workflow"] = should_fail_workflow
+    res["title"] = title
+    res["summary_lines"] = summary_lines
+    if not head_sha:
+        res["publish_ok"] = False
+        res["should_fail_workflow"] = True
+        res["publish_error"] = "Missing head_sha on pull request"
+        return res
+    pub_ok, pub_code, _ = publish_check_run(
+        repo,
+        name="land-gate",
+        head_sha=head_sha,
+        conclusion=conclusion,
+        title=title,
+        summary="\n".join(summary_lines),
+        token=token,
+        api_fn=call,
+        sleep_fn=sleep_fn,
+    )
+    res["publish_ok"] = pub_ok
+    res["publish_code"] = pub_code
+    if not pub_ok:
+        res["should_fail_workflow"] = True
+        res["publish_error"] = f"Failed to publish land-gate check run (HTTP {pub_code})"
+    return res
+
+
+def _resolve_target_prs(repo: str, event_name: str, event: dict, token: str, *, api_fn=None) -> tuple[list[dict], bool]:
+    call = api_fn or gh_api
+    if event_name == "workflow_run":
+        wf = event.get("workflow_run") or {}
+        if str(wf.get("conclusion") or "").lower() == "cancelled":
+            return [], False
+        return resolve_workflow_run_prs(repo, wf, token, api_fn=call), False
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs") or {}
+        strict = str(inputs.get("strict") or "false").strip().lower() == "true"
+        try:
+            pr_number = int(str(inputs.get("pr_number") or "0").strip())
+        except ValueError:
+            return [], strict
+        if pr_number <= 0:
+            return [], strict
+        code, pr = call(f"repos/{repo}/pulls/{pr_number}", token)
+        return ([pr] if code == 200 and isinstance(pr, dict) else []), strict
+    pr = event.get("pull_request") or {}
+    return ([pr] if isinstance(pr, dict) and pr.get("number") else []), False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="land_gate.py")
+    parser.add_argument("--publish-check", action="store_true")
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+
     token = os.environ.get("GH_TOKEN", "").strip()
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
     if not token or not repo or not event_path:
         print("Missing GH_TOKEN, GITHUB_REPOSITORY, or GITHUB_EVENT_PATH", file=sys.stderr)
         return 1
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+
+    run_url = ""
+    if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_RUN_ID"):
+        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+    if args.publish_check:
+        prs, dispatch_strict = _resolve_target_prs(repo, event_name, event, token)
+        if not prs:
+            print(f"No open target PRs resolved for event={event_name}.")
+            return 0
+        strict = args.strict or dispatch_strict
+        any_fail = False
+        for pr in prs:
+            res = publish_land_gate(
+                repo=repo,
+                pr=pr,
+                token=token,
+                hf_token=hf_token,
+                strict=strict,
+                run_url=run_url,
+            )
+            _write_summary(res["summary_lines"])
+            tag = res["conclusion"].upper()
+            detail = res.get("error") or "; ".join(
+                f"{r['task_id']}: {r['release_msg']} | {r['hf_msg']}" for r in res.get("results") or [] if not r["ok"]
+            )
+            print(f"{tag} [PR #{res['pr_number']} {res['pr_kind']}]: {detail or 'ok'}")
+            if res.get("publish_error"):
+                print(res["publish_error"], file=sys.stderr)
+            if res["should_fail_workflow"]:
+                any_fail = True
+        return 1 if any_fail else 0
+
     pr = event.get("pull_request") or {}
     if not pr:
         return 0

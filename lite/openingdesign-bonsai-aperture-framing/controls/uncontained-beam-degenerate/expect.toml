@@ -1,0 +1,4 @@
+kind = "degenerate"
+base = "reference"
+note = "Authors geometrically sized headers without assigning them to IfcRelContainedInSpatialStructure on the building storey."
+fails = ["ifc4-structural-geometry-valid"]

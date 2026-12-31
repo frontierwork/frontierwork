@@ -25,6 +25,13 @@ def cmd_new(args) -> int:
     if dest.exists():
         print(f"{dest} already exists", file=sys.stderr)
         return 2
+    dest_resolved = dest.resolve()
+    if dest_resolved.parent.name in spec.TASK_ROOTS:
+        repo_root = dest_resolved.parent.parent
+        for existing in spec.all_tasks(repo_root):
+            if existing.name == task_id:
+                print(f"task id {task_id!r} already exists at {existing}", file=sys.stderr)
+                return 2
     scaffold = spec.SCAFFOLD
     shutil.copytree(scaffold, dest, ignore=shutil.ignore_patterns("controls", *spec.IGNORED_NAMES))
     (dest / "environment" / "workspace").mkdir(parents=True, exist_ok=True)
@@ -266,7 +273,7 @@ def _new_arguments(p) -> None:
 
 
 def _sync_arguments(p) -> None:
-    p.add_argument("paths", nargs="*", help="task directories (default: every task under tasks/ and examples/)")
+    p.add_argument("paths", nargs="*", help="task directories (default: every task under tasks/, lite/ and examples/)")
     p.add_argument("--upgrade-image", action="store_true",
                    help="rewrite legacy task Dockerfiles to the current per-task image")
 

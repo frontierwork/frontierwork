@@ -30,10 +30,11 @@ Read [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) for the full design p
    restrained — like the real request you received, not an AI-generated
    step-by-step recipe. Every constraint in `tests/constraints.toml` must trace
    to `request`, `workspace`, or `field` consensus.
-4. **Genuine complexity (Hours / Days / Weeks).** Avoid artificial difficulty:
+4. **Genuine complexity (Hours / Days / Weeks) & anti-adversarial screening.** Avoid artificial difficulty:
    do not reverse-delete required details, substitute arbitrary formatting
-   trivia for domain skill, chain shallow independent steps, or tighten
-   thresholds around a reference output.
+   trivia for domain skill, chain shallow independent steps, tighten
+   thresholds around a reference output, or screen bulk synthetic variants to
+   cherry-pick incidental model failure modes.
 5. **Deterministic `G ∧ P ∧ V` verification.** Define programmatic checks for
    **goal** (`G`), **preserve** (`P`) and **valid** (`V`) that accept any
    legitimate solution without overfitting to one reference implementation.
@@ -96,7 +97,7 @@ Review your grader against `skills/review-grader/SKILL.md` and
 
 ### 3. Pack and submit task data to Hugging Face
 
-All benchmark tasks under `tasks/` keep their workspace, fixture, reference, and
+All benchmark tasks under `tasks/` (and `lite/`) keep their workspace, fixture, reference, and
 control directories (`environment/workspace/`, `tests/data/`, `solution/files/`,
 `controls/*/files/`) in the public Hugging Face dataset
 `frontierwork/frontierwork-data` (protected by the benchmark anti-contamination
@@ -129,21 +130,31 @@ Follow the GitHub Flow branching and landing rules in [AGENTS.md](AGENTS.md#bran
 
 ## Credits and authorship
 
-FrontierWork 0.1 (data freeze: **2027-01-31**) tracks paper authorship using a **10-point conservation system** per admitted task. Live standings and the task ledger are maintained automatically in [CONTRIBUTORS.md](CONTRIBUTORS.md) from `contributors.toml` and each admitted task's `[metadata.credits]` section.
+FrontierWork 0.1 (data freeze: **2027-02-28**) follows one core governance principle: **open task contributions, controlled engineering pairing and review — stronger contributor incentives without lowering task quality.** Live standings and the task ledger are maintained automatically in [CONTRIBUTORS.md](CONTRIBUTORS.md) from `contributors.toml` and each admitted task's `[metadata.credits]` section.
 
-| Contribution | Points | Notes |
+**Credits are finalized uniformly at data freeze based on formally admitted flagship tasks (`tasks/`), not at PR merge.** Before each release freeze, active tasks under `tasks/` are re-evaluated against current frontier models; if a merged task has become saturated by freeze time, its authors may upgrade its difficulty before the freeze or let it move cleanly to `lite/` (`0` credits, listed under Acknowledgements). Once a task ships in an official release, attribution in `CITATION.cff` is append-only and permanent.
+
+| Contribution | Credit | Eligibility & Requirements |
 |---|---:|---|
-| Track A: end-to-end admitted task | `+10` | Conserved across co-authors (equal split by default, or explicit shares summing to `1.0`) |
-| Track B: domain expert material & Final QC | `+6` | Conserved across co-providers; paired with Track B engineering (`6 + 4 = 10`) |
-| Track B: engineering pair packaging & verification | `+4` | Conserved across co-packagers (`6 + 4 = 10`) |
-| Deep PR review | `+2` / PR | Independent per reviewer; requires ≥ 1 admitted task contribution; capped at `16` pts (8 PRs) |
-| Complexity / scarce offline environment bonus | `+2` to `+4` | Optional, awarded by Maintainer review for weeks-scale or scarce cross-disciplinary environments |
+| Track A: independent task engineering | `1.5` / task | Independently design, package, and verify a real flagship task (conserved across co-authors by actual contribution) |
+| Track B: domain expert | `1.0` / task | Provide desensitized real project files, natural request, acceptance criteria, and complete Final QC (conserved across co-providers; paired with Track B engineering `1.0 + 0.5 = 1.5`) |
+| Track B: paired engineer | `0.5` / task | **Restricted to engineers approved and assigned by the maintainer team** (`paired_engineer` or `maintainer` role; conserved across co-packagers) |
+| Deep PR review | `0.5` / 2 PRs (`0.25` / PR) | **Restricted to formal reviewers invited by the maintainer team** (`reviewer`, `senior_reviewer`, or `maintainer` role); requires independent, substantive review; uncapped |
+| Exceptional Task Bonus | `0.5` / task | Optional maintainer-awarded bonus for especially valuable, complex, or scarce-domain flagship tasks |
+| Lite task (`lite/`, `release = "lite"`) | `0` | Verified real-world tasks too easy/saturated for flagship `tasks/`; Acknowledgements only (no task credits or bonus) |
 
-**Authorship tiers** (ordered by descending total points within each contributor tier at data freeze; Project Leadership is listed separately):
+**Authorship tiers & governance roles** (ordered by descending total credits within each contributor tier at data freeze; Project Leadership is listed separately):
 
-- **Core Contributors:** ≥ 40 pts
-- **Contributors:** ≥ 12 pts
-- **Acknowledgements:** < 12 pts, lightweight fixes/suggestions, or voluntary opt-out (`opt_out_authorship = true`)
+- **Core Contributors:** ≥ 4 credits — reflects sustained, high-impact contributions
+- **Contributors:** ≥ 1 credit — eligible for paper co-authorship
+- **Acknowledgements:** < 1 credit, `lite/` tasks (`0` credits), lightweight fixes/suggestions, or voluntary opt-out (`opt_out_authorship = true`)
+- **Controlled roles (`Paired Engineer`, `Reviewer`, `Senior Reviewer`):** Invited or promoted by maintainers based on capability, trustworthiness, and sustained contribution — **never automatically granted by credits**. Submitting a task does not confer review or pairing permissions.
+
+**Settlement principles:**
+
+- Only formally admitted flagship (`tasks/`) tasks accrue task and bonus credits; when multiple contributors share a role, credits split proportionally by actual contribution.
+- Only formally assigned, independent Deep Reviews count; a PR is not double-counted for the same reviewer, and task authors or paired engineers cannot review their own tasks.
+- All credits settle uniformly at data freeze; authors are expected to support Final QC, maintenance, and necessary paper analysis work.
 
 To register your profile when submitting a task, add your entry to `contributors.toml` (never include private emails; use `Independent Researcher` if unaffiliated) and declare `[metadata.credits]` in `tasks/<task-id>/task.toml`. Maintainers can extract a sanitized snippet from an approved proposal issue with `python3 -m frontierwork credits --import-proposal <ISSUE_NUM>`. When `/land` merges an admitted task, `CONTRIBUTORS.md` and the `Contributors` section of `README.md` are updated automatically.
 

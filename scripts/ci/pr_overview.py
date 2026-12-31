@@ -17,12 +17,21 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from common import STATE_LABELS, USER_AGENT, gh_api, resolve_workflow_run_prs, strip_markdown_blocks, upsert_sticky_comment
+from common import (
+    STATE_LABELS,
+    USER_AGENT,
+    cancel_stale_rubric_runs,
+    gh_api,
+    resolve_workflow_run_prs,
+    strip_markdown_blocks,
+    upsert_sticky_comment,
+)
 
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
-TASK_PATH_RE = re.compile(r"^tasks/([a-z0-9][a-z0-9-]*)/")
+TASK_ROOTS = ("tasks", "lite")
+TASK_PATH_RE = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/")
 SIBLING_READMIT_FILES = frozenset({"environment/Dockerfile", "admission.json"})
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/[^/\s]+/[^/\s]+/issues/|#)(\d+)\b")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
@@ -69,31 +78,65 @@ def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> lis
     return found
 
 
+def parse_task_path(filename: str) -> tuple[str, str, str] | None:
+    match = TASK_PATH_RE.match(filename or "")
+    if not match:
+        return None
+    root, tid = match.group(1), match.group(2)
+    return root, tid, filename[match.end() :]
+
+
+def existing_task_roots_on_base(base_root: Path = REPO_ROOT) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for root_name in TASK_ROOTS:
+        tasks_dir = base_root / root_name
+        if not tasks_dir.is_dir():
+            continue
+        for p in sorted(tasks_dir.iterdir()):
+            if p.is_dir() and (p / "task.toml").is_file() and p.name not in found:
+                found[p.name] = root_name
+    return found
+
+
 def existing_tasks_on_base(base_root: Path = REPO_ROOT) -> set[str]:
-    tasks_dir = base_root / "tasks"
-    if not tasks_dir.is_dir():
-        return set()
-    return {
-        p.name
-        for p in tasks_dir.iterdir()
-        if p.is_dir() and (p / "task.toml").is_file()
-    }
+    return set(existing_task_roots_on_base(base_root))
+
+
+def task_roots_in_files(files: list[dict]) -> dict[str, str]:
+    active: dict[str, str] = {}
+    fallback: dict[str, str] = {}
+    for item in files:
+        parsed = parse_task_path(str(item.get("filename") or ""))
+        if not parsed:
+            continue
+        root, tid, _ = parsed
+        status = str(item.get("status") or "")
+        if status == "removed":
+            fallback.setdefault(tid, root)
+        else:
+            active[tid] = root
+    for tid, root in fallback.items():
+        active.setdefault(tid, root)
+    return active
 
 
 def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) -> tuple[list[str], str, list[str]]:
     task_ids: set[str] = set()
     non_task = False
     added_task_toml: set[str] = set()
+    removed_task_toml: set[str] = set()
     new_task_dirs: set[str] = set()
     for item in files:
         filename = str(item.get("filename") or "")
         status = str(item.get("status") or "")
-        match = TASK_PATH_RE.match(filename)
-        if match:
-            tid = match.group(1)
+        parsed = parse_task_path(filename)
+        if parsed:
+            _, tid, rel = parsed
             task_ids.add(tid)
-            if filename == f"tasks/{tid}/task.toml" and status == "added":
+            if rel == "task.toml" and status == "added":
                 added_task_toml.add(tid)
+            elif rel == "task.toml" and status == "removed":
+                removed_task_toml.add(tid)
             if existing_tasks is not None and tid not in existing_tasks:
                 new_task_dirs.add(tid)
         else:
@@ -101,7 +144,8 @@ def classify_pr(files: list[dict], *, existing_tasks: set[str] | None = None) ->
     sorted_tasks = sorted(task_ids)
     if not sorted_tasks:
         return [], "tooling/ci", ["tooling/ci"]
-    if added_task_toml or new_task_dirs:
+    has_new = bool(new_task_dirs) if existing_tasks is not None else bool(added_task_toml - removed_task_toml)
+    if has_new:
         labels = ["new task"]
         if non_task:
             labels.append("tooling/ci")
@@ -118,23 +162,26 @@ def split_new_and_sibling_tasks(
     existing_tasks: set[str] | None,
 ) -> tuple[list[str], list[str], dict[str, list[str]]]:
     added_toml: set[str] = set()
+    removed_toml: set[str] = set()
     per_task_entries: dict[str, list[tuple[str, str]]] = {}
     for item in files:
         filename = str(item.get("filename") or "")
         status = str(item.get("status") or "")
-        match = TASK_PATH_RE.match(filename)
-        if not match:
+        parsed = parse_task_path(filename)
+        if not parsed:
             continue
-        tid = match.group(1)
-        rel = filename[len(f"tasks/{tid}/"):]
+        _, tid, rel = parsed
         per_task_entries.setdefault(tid, []).append((rel, status))
         if rel == "task.toml" and status == "added":
             added_toml.add(tid)
+        elif rel == "task.toml" and status == "removed":
+            removed_toml.add(tid)
 
     if existing_tasks is None:
-        new_ids = [tid for tid in task_ids if tid in added_toml] if added_toml else list(task_ids)
+        fresh = added_toml - removed_toml
+        new_ids = [tid for tid in task_ids if tid in fresh] if fresh else list(task_ids)
     else:
-        new_ids = [tid for tid in task_ids if tid not in existing_tasks or tid in added_toml]
+        new_ids = [tid for tid in task_ids if tid not in existing_tasks]
         if not new_ids:
             new_ids = list(task_ids)
 
@@ -376,16 +423,18 @@ def render_overview_markdown(
         lines.extend([
             "> **Landing Notice (`data.json` task)**: Do **not** click GitHub's raw **Merge** button directly. "
             "Wait for reviewer approval (`waiting on provider`) and provider sign-off via `/confirm` (`ready`), "
-            "then run `/land` (or `/land --dry-run` first) to atomically merge the paired Hugging Face data PR, "
-            "refresh dataset metadata, flip `[metadata].release = \"admitted\"`, and squash-merge this PR.",
+            "then run `/land` (Core `tasks/`, `release = \"admitted\"`) or `/land --lite` (Lite `lite/`, `release = \"lite\"`, 0 pts) "
+            "(add `--dry-run` first for preflight) to atomically merge the paired Hugging Face data PR, "
+            "refresh dataset metadata, update release metadata, and squash-merge this PR.",
             "",
         ])
     if not task_rows:
-        lines.append("No `tasks/<task-id>/` changes detected in this PR.")
+        lines.append("No `tasks/<task-id>/` or `lite/<task-id>/` changes detected in this PR.")
         return "\n".join(lines) + "\n"
 
     for row in task_rows:
-        heading = f"#### Task: `tasks/{row['task_id']}`"
+        task_path = row.get("task_path") or f"tasks/{row['task_id']}"
+        heading = f"#### Task: `{task_path}`"
         if row.get("is_sibling"):
             heading += " *(sibling base-image re-admission)*"
         lines.extend([
@@ -404,7 +453,8 @@ def render_overview_markdown(
         ])
     lines.append(
         "<sub>Commands: `/review` (Harbor rubric audit) · `/confirm` (provider sign-off after reviewer approval) · "
-        "`/land --dry-run` / `/land` (maintainer atomic merge).</sub>"
+        "`/land --dry-run` / `/land` / `/land --lite` (maintainer atomic merge) · "
+        "`/decline [reason]` (maintainer close PR + linked proposal + HF PR).</sub>"
     )
     return "\n".join(lines).strip() + "\n"
 
@@ -418,9 +468,14 @@ def _inspect_task(
     hf_token: str,
     *,
     is_sibling: bool = False,
+    task_root: str = "tasks",
+    api_fn=None,
 ) -> dict:
+    task_path = f"{task_root}/{task_id}"
     row = {
         "task_id": task_id,
+        "task_root": task_root,
+        "task_path": task_path,
         "is_sibling": is_sibling,
         "field": "—",
         "origin": "—",
@@ -430,10 +485,10 @@ def _inspect_task(
         "packages": "none",
         "constraints": "—",
         "admission": "⚠️ Missing `admission.json`",
-        "data_status": "⚠️ Missing `data.json` — run `python3 -m frontierwork save tasks/" + task_id + "` and open an HF PR via `skills/sync-data/sync.py push`",
+        "data_status": f"⚠️ Missing `data.json` — run `python3 -m frontierwork save {task_path}` and open an HF PR via `skills/sync-data/sync.py push`",
         "has_data_json": False,
     }
-    toml_text = _fetch_file(repo, f"tasks/{task_id}/task.toml", head_sha, gh_token)
+    toml_text = _fetch_file(repo, f"{task_path}/task.toml", head_sha, gh_token, api_fn=api_fn)
     if toml_text:
         try:
             cfg = tomllib.loads(toml_text)
@@ -448,7 +503,7 @@ def _inspect_task(
         except Exception:
             row["field"] = "⚠️ parse error"
 
-    constraints_text = _fetch_file(repo, f"tasks/{task_id}/tests/constraints.toml", head_sha, gh_token)
+    constraints_text = _fetch_file(repo, f"{task_path}/tests/constraints.toml", head_sha, gh_token, api_fn=api_fn)
     if constraints_text:
         try:
             cdata = tomllib.loads(constraints_text)
@@ -460,7 +515,7 @@ def _inspect_task(
         except Exception:
             row["constraints"] = "⚠️ parse error"
 
-    admit_text = _fetch_file(repo, f"tasks/{task_id}/admission.json", head_sha, gh_token)
+    admit_text = _fetch_file(repo, f"{task_path}/admission.json", head_sha, gh_token, api_fn=api_fn)
     if admit_text:
         try:
             admit = json.loads(admit_text)
@@ -472,7 +527,7 @@ def _inspect_task(
         except Exception:
             row["admission"] = "⚠️ parse error"
 
-    data_text = _fetch_file(repo, f"tasks/{task_id}/data.json", head_sha, gh_token)
+    data_text = _fetch_file(repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=api_fn)
     if data_text:
         row["has_data_json"] = True
         try:
@@ -489,49 +544,74 @@ def _inspect_task(
     return row
 
 
-def _set_waiting_label(repo: str, pr_number: int, target: str, token: str) -> None:
-    code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+def _write_summary(lines: list[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines).rstrip() + "\n")
+
+
+def _set_waiting_label(repo: str, pr_number: int, target: str, token: str, *, api_fn=None) -> None:
+    call = api_fn or gh_api
+    code, issue = call(f"repos/{repo}/issues/{pr_number}", token)
     current = set()
     if code == 200 and isinstance(issue, dict):
         current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
     for name in STATE_LABELS:
         if name != target and name in current:
-            gh_api(
+            call(
                 f"repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(name, safe='')}",
                 token,
                 method="DELETE",
             )
     if target not in current:
-        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
+        call(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": [target]})
 
 
-def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) -> None:
+def _process_pr(
+    repo: str,
+    pr: dict,
+    *,
+    action: str,
+    token: str,
+    hf_token: str,
+    api_fn=None,
+    base_root: Path = REPO_ROOT,
+) -> None:
+    call = api_fn or gh_api
     pr_number = int(pr["number"])
     head_sha = str((pr.get("head") or {}).get("sha") or "")
     pr_body = str(pr.get("body") or "")
+    pr_open = str(pr.get("state") or "open").lower() == "open"
+    is_draft = bool(pr.get("draft"))
 
-    files = _list_pr_files(repo, pr_number, token)
-    existing = existing_tasks_on_base(REPO_ROOT)
+    if pr_open and head_sha:
+        try:
+            cancel_stale_rubric_runs(repo, pr_number, head_sha, token, api_fn=call)
+        except Exception:
+            pass
+
+    files = _list_pr_files(repo, pr_number, token, api_fn=call)
+    existing = existing_tasks_on_base(base_root)
     task_ids, pr_kind, labels = classify_pr(files, existing_tasks=existing)
     if labels:
-        gh_api(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
+        call(f"repos/{repo}/issues/{pr_number}/labels", token, method="POST", body={"labels": labels})
     if not task_ids:
         return
 
-    proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token)
-    pr_open = str(pr.get("state") or "open").lower() == "open"
-    if pr_kind == "new task" and pr_open and not pr.get("draft"):
+    proposal_ok, proposal_status = evaluate_proposal_link(repo, pr_body, pr_kind, token, api_fn=call)
+    if pr_kind == "new task" and pr_open and not is_draft:
         if not proposal_ok:
-            _set_waiting_label(repo, pr_number, "waiting on author", token)
+            _set_waiting_label(repo, pr_number, "waiting on author", token, api_fn=call)
         else:
-            code, issue = gh_api(f"repos/{repo}/issues/{pr_number}", token)
+            code, issue = call(f"repos/{repo}/issues/{pr_number}", token)
             current = set()
             if code == 200 and isinstance(issue, dict):
                 current = {str(lbl.get("name", "")) for lbl in (issue.get("labels") or []) if isinstance(lbl, dict)}
             if not (current & {"waiting on provider", "ready"}) and (
                 action in ("edited", "workflow_run") or not (current & {"waiting on reviewer", "waiting on author"})
             ):
-                _set_waiting_label(repo, pr_number, "waiting on reviewer", token)
+                _set_waiting_label(repo, pr_number, "waiting on reviewer", token, api_fn=call)
     if pr_kind == "new task":
         new_task_ids, sibling_task_ids, _ = split_new_and_sibling_tasks(files, task_ids, existing)
         ordered_ids = new_task_ids + sibling_task_ids
@@ -539,8 +619,19 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
     else:
         ordered_ids = task_ids
         sibling_set = set()
+    roots = task_roots_in_files(files)
     task_rows = [
-        _inspect_task(repo, tid, head_sha, pr_body, token, hf_token, is_sibling=(tid in sibling_set))
+        _inspect_task(
+            repo,
+            tid,
+            head_sha,
+            pr_body,
+            token,
+            hf_token,
+            is_sibling=(tid in sibling_set),
+            task_root=roots.get(tid, "tasks"),
+            api_fn=call,
+        )
         for tid in ordered_ids[:5]
     ]
     body = render_overview_markdown(
@@ -550,7 +641,16 @@ def _process_pr(repo: str, pr: dict, *, action: str, token: str, hf_token: str) 
         task_rows=task_rows,
         proposal_ok=proposal_ok,
     )
-    upsert_sticky_comment(repo, pr_number, OVERVIEW_MARKER, body, token)
+    _write_summary([body])
+    upsert_sticky_comment(
+        repo,
+        pr_number,
+        OVERVIEW_MARKER,
+        body,
+        token,
+        api_fn=call,
+        create_if_missing=(not is_draft),
+    )
 
 
 def main() -> int:
@@ -565,6 +665,8 @@ def main() -> int:
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
     if event_name == "workflow_run":
         wf = event.get("workflow_run") or {}
+        if str(wf.get("conclusion") or "").lower() == "cancelled":
+            return 0
         for pr in resolve_workflow_run_prs(repo, wf, token):
             _process_pr(repo, pr, action="workflow_run", token=token, hf_token=hf_token)
         return 0

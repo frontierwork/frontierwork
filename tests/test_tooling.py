@@ -529,5 +529,76 @@ class Text(Scratch):
         self.assertEqual(found[-1], ("WORKDIR", "/root"))
 
 
+class GraderScaffold(Scratch):
+    def _load_grade_module(self):
+        import importlib.util
+        path = spec.SCAFFOLD / "tests" / "grade.py"
+        mod_spec = importlib.util.spec_from_file_location("fw_scaffold_grade_test", path)
+        mod = importlib.util.module_from_spec(mod_spec)
+        mod_spec.loader.exec_module(mod)
+        return mod
+
+    def test_prepare_constraint_failure_records_root_cause_and_blocks_downstream(self):
+        grade_mod = self._load_grade_module()
+        ws = self.tmp / "ws"
+        tests_dir = self.tmp / "tests"
+        log_dir = self.tmp / "logs"
+        ws.mkdir()
+        tests_dir.mkdir()
+        write(
+            tests_dir / "constraints.toml",
+            '[[constraint]]\nid = "c1"\ngroup = "goal"\nsource = "request"\nstatement = "first"\nevidence = "e1"\ncheck = "check_a"\n\n'
+            '[[constraint]]\nid = "c2"\ngroup = "preserve"\nsource = "workspace"\nstatement = "second"\nevidence = "e2"\ncheck = "check_b"\n',
+        )
+        write(
+            tests_dir / "checks.py",
+            "def prepare(ctx):\n    ctx.fail('build timed out after 420 s')\n\n"
+            "def check_a(ctx):\n    return 'ok'\n\n"
+            "def check_b(ctx):\n    return 'ok'\n",
+        )
+        reward, records = grade_mod.grade(workspace=ws, tests_dir=tests_dir, log_dir=log_dir)
+        self.assertEqual(reward["reward"], 0.0)
+        self.assertEqual(reward["failed"], 1.0)
+        self.assertEqual(reward["blocked"], 1.0)
+        self.assertEqual(records[0]["status"], "failed")
+        self.assertTrue(records[0]["root_cause"])
+        self.assertEqual(records[1]["status"], "blocked")
+        self.assertEqual(records[1]["blocked_by"], ["c1"])
+        self.assertTrue((log_dir / "reward.json").is_file())
+        self.assertTrue((log_dir / "constraints.json").is_file())
+
+    def test_scratch_and_infra_binary_errors_raise_grader_error(self):
+        import errno as _errno
+        from unittest import mock
+
+        grade_mod = self._load_grade_module()
+        ctx = grade_mod.Context(tests_dir=self.tmp, workspace=self.tmp, scratch_root=self.tmp, drop=False)
+        with mock.patch("pathlib.Path.mkdir", side_effect=OSError(_errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(grade_mod.GraderError):
+                ctx.scratch("full")
+        with self.assertRaises(grade_mod.GraderError):
+            ctx.run(["definitely-missing-runtime-tool-xyz"], infra_binary=True)
+        with self.assertRaises(grade_mod.ConstraintFailed):
+            ctx.run(["definitely-missing-candidate-bin-xyz"], infra_binary=False)
+
+    def test_sync_keeps_legacy_grade_until_explicit_upgrade(self):
+        import hashlib
+        from unittest import mock
+        from frontierwork import record
+
+        task = self.copy_task()
+        legacy_bytes = b"# legacy grade.py stub\n"
+        (task / "tests/grade.py").write_bytes(legacy_bytes)
+        legacy_hash = hashlib.sha256(legacy_bytes).hexdigest()
+        existing = record.load(task)
+        existing["content_sha256"] = record.content_hash(task)
+        record.write(task, existing)
+        with mock.patch.object(sync, "LEGACY_GRADE_SHA256S", frozenset({legacy_hash})):
+            self.assertEqual(sync.stale(task), [])
+            self.assertEqual(sync.sync(task), [])
+            self.assertEqual(sync.sync(task, upgrade_legacy=True), ["tests/grade.py"])
+            self.assertEqual(sync.stale(task), [])
+
+
 if __name__ == "__main__":
     unittest.main()

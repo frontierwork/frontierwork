@@ -13,9 +13,10 @@ The key and the gateway address come from the environment; nothing is written to
 export ANTHROPIC_API_KEY=...  ANTHROPIC_BASE_URL=...
 bash skills/run-tasks/run.sh claude-code -m <model> -p examples/vibclean-hum
 
-# codex
+# codex (Core tasks/ or Lite lite/)
 export OPENAI_API_KEY=...  OPENAI_BASE_URL=...
 bash skills/run-tasks/run.sh codex -m <model> -p tasks
+bash skills/run-tasks/run.sh codex -m <model> -p lite
 
 # antigravity-cli (agy)
 export GEMINI_API_KEY=...
@@ -69,4 +70,4 @@ The gateway serves some models on one protocol only: `claude-code` speaks Messag
 ## Do not
 
 - Put a key, a gateway address or a proxy address in a file, in the skill or on a command line.
-- Edit `tasks/` or the image to make a run pass.
+- Edit `tasks/`, `lite/`, or the image to make a run pass.

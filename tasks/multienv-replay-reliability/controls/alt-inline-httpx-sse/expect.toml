@@ -1,0 +1,3 @@
+kind = "alternative"
+base = "none"
+note = "Direct HTTPX event parsing plus a compact domain and repeat schedule, with reports walking planned paths instead of joining discovered files to an episode list."

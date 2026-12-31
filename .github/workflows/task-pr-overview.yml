@@ -10,13 +10,15 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  actions: write
 
 concurrency:
-  group: pr-overview-${{ github.event.workflow_run.head_sha || github.run_id }}
+  group: pr-overview-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   overview:
+    if: github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

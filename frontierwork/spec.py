@@ -8,7 +8,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCAFFOLD = REPO_ROOT / "skills" / "package-task" / "scaffold"
 IMAGE_DIR = REPO_ROOT / "images" / "linux"
-ROOT_RELEASES = {"tasks": ("candidate", "admitted"), "examples": ("format-example",)}
+ROOT_RELEASES = {"tasks": ("candidate", "admitted"), "lite": ("lite",), "examples": ("format-example",)}
 TASK_ROOTS = tuple(ROOT_RELEASES)
 
 ORG = "frontierwork"

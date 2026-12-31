@@ -1,17 +1,17 @@
 schema_version = 1
 project = "FrontierWork 0.1"
-freeze_date = "2027-01-31"
+freeze_date = "2027-02-28"
 
 [rules]
-track_a_points = 10.0
-track_b_provider_points = 6.0
-track_b_packager_points = 4.0
-review_points = 2.0
-review_cap = 16.0
-bonus_min = 2.0
-bonus_max = 4.0
-core_threshold = 40.0
-contributor_threshold = 12.0
+track_a_points = 1.5
+track_b_provider_points = 1.0
+track_b_packager_points = 0.5
+review_points = 0.25
+review_cap = 0.0
+bonus_min = 0.5
+bonus_max = 0.5
+core_threshold = 4.0
+contributor_threshold = 1.0
 
 [people.Jeffjeno]
 name = "Zhizhou Wang"
@@ -35,4 +35,11 @@ github = "1105623876"
 affiliations = ["Wuhan University", "Shanghai Innovation Institute"]
 orcid = "0009-0002-8512-3810"
 profile = "https://orcid.org/0009-0002-8512-3810"
+roles = ["contributor"]
+
+[people.sxw1174]
+name = "Xuanwei Shi"
+github = "sxw1174"
+affiliations = ["Tsinghua University"]
+profile = "https://github.com/sxw1174"
 roles = ["contributor"]

@@ -107,6 +107,10 @@ class RubricReviewTest(unittest.TestCase):
             "track": "track-a",
             "domain": "Computer Science",
             "confidence": "high",
+            "frontier_potential": {
+                "rating": "frontier_candidate",
+                "rationale": "Deep multi-boundary coupling resists short CLI scripts.",
+            },
             "author_fit": {"rating": "direct", "rationale": "RL systems researcher with published work in this stack."},
             "coi": {"status": "disclosed", "note": "Employed by Example Corp; submitted independently."},
             "summary": "Real engineering workflow with clear G/P/V boundaries.",
@@ -136,11 +140,13 @@ class RubricReviewTest(unittest.TestCase):
             )
         self.assertEqual(seen["url"], "https://relay.test/v1/messages")
         self.assertEqual(res["decision"], "Accept")
+        self.assertEqual(res["frontier_potential"]["rating"], "frontier_candidate")
         self.assertEqual(res["author_fit"]["rating"], "direct")
         self.assertEqual(res["coi"]["status"], "disclosed")
         md = rubric_review.render_proposal_comment(res, discord_msg_id="111", discord_thread_id="111")
         self.assertIn("frontierwork-discord:msg=111:thread=111", md)
         self.assertIn("🟢 Accept", md)
+        self.assertIn("🟣 **Frontier Candidate**", md)
         self.assertIn("🟢 **Direct**", md)
         self.assertIn("ℹ️ **COI Disclosed**", md)
         embed = discord_notify.build_embed_payload(
@@ -151,10 +157,12 @@ class RubricReviewTest(unittest.TestCase):
             track="track-a",
             domain="Computer Science",
             summary="Summary",
+            frontier_potential="🟣 **Frontier Candidate**",
             author_fit="🟢 **Direct**",
             coi="ℹ️ **COI Disclosed**",
         )["embeds"][0]
         field_names = [f["name"] for f in embed["fields"]]
+        self.assertIn("Frontier Potential", field_names)
         self.assertIn("Author–Task Fit (Advisory)", field_names)
         self.assertIn("COI (Advisory)", field_names)
 
@@ -198,6 +206,78 @@ class RubricReviewTest(unittest.TestCase):
         self.assertIn("frontierwork new", a)
         self.assertIn("No GitHub, Hugging Face, or Docker setup is needed", b)
         self.assertIn("@alice", b)
+
+    def test_post_json_timeout_retry_and_http_error_detail(self):
+        seen_timeouts: list[int] = []
+        sleeps: list[float] = []
+        attempts = [0]
+
+        def opener_timeout_then_ok(req, timeout=0):
+            seen_timeouts.append(timeout)
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise TimeoutError("The read operation timed out")
+            return _FakeResp({"ok": True})
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FW_PROPOSAL_TIMEOUT_SEC", None)
+            res = rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_timeout_then_ok,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(seen_timeouts, [240, 240])
+        self.assertEqual(sleeps, [2])
+
+        seen_timeouts.clear()
+        sleeps.clear()
+        attempts[0] = 0
+
+        def opener_503_then_ok(req, timeout=0):
+            seen_timeouts.append(timeout)
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 503, "Service Unavailable", {}, io.BytesIO(b'{"error":"overloaded"}')
+                )
+            return _FakeResp({"ok": 2})
+
+        with mock.patch.dict(os.environ, {"FW_PROPOSAL_TIMEOUT_SEC": "300"}, clear=False):
+            res2 = rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_503_then_ok,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(res2, {"ok": 2})
+        self.assertEqual(seen_timeouts, [300, 300])
+        self.assertEqual(sleeps, [2])
+
+        sleeps.clear()
+        attempts[0] = 0
+
+        def opener_400(req, timeout=0):
+            attempts[0] += 1
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(b'{"error":{"message":"invalid model channel"}}')
+            )
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            rubric_review._post_json(
+                "https://relay.test/v1/messages",
+                {"x-api-key": "k"},
+                {"a": 1},
+                opener=opener_400,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertEqual(attempts[0], 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("invalid model channel", str(ctx.exception))
 
 
 class DiscordNotifyTest(unittest.TestCase):
@@ -382,6 +462,41 @@ class PrToolingTest(unittest.TestCase):
         self.assertEqual(path_fix, "")
         self.assertIn("modifies multiple tasks", err_fix)
 
+    def test_lite_directory_classification_rubric_checkout_and_cross_root_rename(self):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "pr-rubric-review.yml").read_text(encoding="utf-8")
+        self.assertIn("tasks\n            lite", wf_text)
+
+        new_lite = [
+            {"filename": "lite/simple-task/task.toml", "status": "added"},
+            {"filename": "lite/simple-task/tests/checks.py", "status": "added"},
+        ]
+        tids, kind, labels = pr_overview.classify_pr(new_lite, existing_tasks={"existing-core"})
+        self.assertEqual((tids, kind, labels), (["simple-task"], "new task", ["new task"]))
+        self.assertEqual(pr_overview.task_roots_in_files(new_lite), {"simple-task": "lite"})
+
+        demote_files = [
+            {"filename": "tasks/existing-core/task.toml", "status": "removed"},
+            {"filename": "lite/existing-core/task.toml", "status": "added"},
+            {"filename": "lite/existing-core/README.md", "status": "added"},
+        ]
+        dtids, dkind, dlabels = pr_overview.classify_pr(demote_files, existing_tasks={"existing-core"})
+        self.assertEqual((dtids, dkind, dlabels), (["existing-core"], "task fix", ["task fix"]))
+        self.assertEqual(pr_overview.task_roots_in_files(demote_files), {"existing-core": "lite"})
+
+        def fake_api(endpoint, token, method="GET", body=None):
+            if "page=1" in endpoint:
+                return 200, new_lite
+            return 200, []
+
+        path, err = pr_review_gate._detect_single_task(
+            "frontierwork/frontierwork",
+            42,
+            "tok",
+            api_fn=fake_api,
+            existing_tasks_fn=lambda: {"existing-core"},
+        )
+        self.assertEqual((path, err), ("lite/simple-task", ""))
+
 
 class ReviewerAssignTest(unittest.TestCase):
     def test_parse_assign_args_and_slots(self):
@@ -469,6 +584,7 @@ class ReviewerAssignTest(unittest.TestCase):
             "track": "track-a",
             "domain": "Computing",
             "summary": "Real slime extension.",
+            "frontier_potential": "🟢 **Core Candidate**",
             "author_fit": "🟢 **Direct**",
             "coi": "**None Disclosed**",
             "highlights": ["Clarify CPU mocks."],
@@ -483,11 +599,13 @@ class ReviewerAssignTest(unittest.TestCase):
             track="track-a",
             domain="Computing",
             summary="Real slime extension.",
+            frontier_potential="🟢 **Core Candidate**",
             author_fit="🟢 **Direct**",
             coi="**None Disclosed**",
             assigned_reviewers=["Dcx-swjtu"],
         )["embeds"][0]
         fields = {f["name"]: f["value"] for f in embed["fields"]}
+        self.assertEqual(fields["Frontier Potential"], "🟢 **Core Candidate**")
         self.assertEqual(fields["Assigned Reviewer"], "@Dcx-swjtu")
 
 
@@ -664,8 +782,14 @@ class ProposalGateTest(unittest.TestCase):
 
         repo_root = Path(__file__).resolve().parents[1]
         proposal_rubric = (repo_root / "rubrics" / "task-proposal.md").read_text(encoding="utf-8")
+        self.assertEqual(len(rubric_review.CRITERIA_ORDER), 7)
+        self.assertIn("task_interest", rubric_review.CRITERIA_ORDER)
+        self.assertIn("frontier_longevity", rubric_review.CRITERIA_ORDER)
         for key in rubric_review.CRITERIA_ORDER:
             self.assertIn(key, proposal_rubric)
+        self.assertIn("frontier_potential", proposal_rubric)
+        self.assertIn("Frontier Attack Sketch", proposal_rubric)
+        self.assertIn("40-Line Analytical / CLI Collapse Check", proposal_rubric)
         self.assertIn("Three-Source Knowability Boundary", proposal_rubric)
         self.assertIn("Counterfactual-Collapse Check", proposal_rubric)
 

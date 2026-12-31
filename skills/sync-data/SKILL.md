@@ -7,7 +7,7 @@ description: Upload or mirror external FrontierWork task payloads to Hugging Fac
 
 Task definitions, constraints, grading scripts, `admission.json` and `data.json` live in GitHub (`frontierwork/frontierwork`). Heavy payloads listed in `data.json` live in Hugging Face (`frontierwork/frontierwork-data`, override with `FW_HF_REPO`).
 
-**Unified storage policy**: Every benchmark task under `tasks/` stores its external directories (`environment/workspace/`, `tests/data/`, `solution/files/`, `controls/*/files/`) as verified `.tar.zst` bundles in the public Hugging Face dataset `frontierwork/frontierwork-data` (protected by the benchmark canary GUID), regardless of size. Only the two teaching examples under `examples/` keep files unpacked in Git.
+**Unified storage policy**: Every benchmark task under `tasks/` and `lite/` stores its external directories (`environment/workspace/`, `tests/data/`, `solution/files/`, `controls/*/files/`) as verified `.tar.zst` bundles in the public Hugging Face dataset `frontierwork/frontierwork-data` (protected by the benchmark canary GUID), regardless of size. Task IDs are globally unique across `tasks/`, `lite/`, and `examples/` (`repo-unique-task-ids`), so moving a task between `tasks/` and `lite/` requires no archive re-upload on Hugging Face. Only the two teaching examples under `examples/` keep files unpacked in Git.
 
 **Division of responsibility (single source of truth):**
 
@@ -80,11 +80,11 @@ Never commit a token, write it into a repository file or pass it on a command li
      ```bash
      HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror tasks/<task-id> --from <your-hf-handle>/fw-<task-id> --direct
      ```
-   - Refresh the HF dataset card:
+   - Refresh the HF dataset card (pass `--split <task-id>=core` or `--split <task-id>=lite` when refreshing before the GitHub PR is merged):
      ```bash
      HF_TOKEN=... python3 -B skills/sync-data/sync.py publish-meta --direct
      ```
-   - Set `[metadata].release = "admitted"` in `tasks/<task-id>/task.toml` and merge the GitHub Pull Request.
+   - Set `[metadata].release = "admitted"` in `tasks/<task-id>/task.toml` (or move to `lite/<task-id>/` with `[metadata].release = "lite"` via `/land --lite`) and merge the GitHub Pull Request.
    - External contributors should delete their temporary staging HF dataset once merged.
 
 ## Strictly forbidden

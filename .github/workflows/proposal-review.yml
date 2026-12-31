@@ -27,6 +27,8 @@ on:
 permissions:
   contents: read
   issues: write
+  pull-requests: read
+  checks: write
 
 concurrency:
   group: >-

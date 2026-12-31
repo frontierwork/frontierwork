@@ -6,7 +6,9 @@ import base64
 import json
 import os
 import re
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,19 +23,25 @@ from common import USER_AGENT, normalize_base_url, read_llm_config
 
 DEFAULT_RUBRIC = REPO_ROOT / "rubrics" / "task-proposal.md"
 DEFAULT_LLM_CONFIG = REPO_ROOT / ".github" / "llm-config.yml"
+DEFAULT_TIMEOUT_SEC = 240
+RETRYABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
 MAX_PROPOSAL_BYTES = 24000
 VALID_DECISIONS = ("Accept", "Lean Accept", "Needs Clarification", "Lean Reject", "Reject")
 CRITERIA_ORDER = (
     "work_grounded",
-    "workspace_as_memory",
+    "task_interest",
+    "frontier_longevity",
     "genuine_complexity",
+    "workspace_as_memory",
     "gpv_verifiability",
     "scope_and_feasibility",
 )
 CRITERIA_LABELS = {
-    "work_grounded": "Work-Grounded & Workspace Coupling",
+    "work_grounded": "High-Bar Provenance & Workspace Coupling",
+    "task_interest": "Task Interest & Benchmark Craft",
+    "frontier_longevity": "Frontier Resilience & Longevity",
+    "genuine_complexity": "Intrinsic Difficulty (No Artificial Traps)",
     "workspace_as_memory": "Natural Request & Knowability",
-    "genuine_complexity": "Genuine Complexity (No Artificial Traps)",
     "gpv_verifiability": "G ∧ P ∧ V Programmatic Verifiability",
     "scope_and_feasibility": "Scope, Offline Feasibility & Releasability",
 }
@@ -44,6 +52,13 @@ DECISION_BADGES = {
     "Lean Reject": "🟠 Lean Reject",
     "Reject": "🔴 Reject",
     "Unavailable": "⚠️ Review Unavailable",
+}
+FRONTIER_POTENTIAL_BADGES = {
+    "frontier_candidate": "🟣 **Frontier Candidate**",
+    "core_candidate": "🟢 **Core Candidate**",
+    "lite_at_best": "🟡 **Lite at Best**",
+    "saturates_fast": "🔴 **Saturates Fast**",
+    "uncertain": "⚪ **Uncertain**",
 }
 AUTHOR_FIT_BADGES = {
     "direct": "🟢 **Direct**",
@@ -124,7 +139,44 @@ def _resolve_credentials(provider: str) -> tuple[str, str]:
     return api_key, base_url
 
 
-def _post_json(url: str, headers: dict[str, str], body: dict, opener=None, timeout: int = 120) -> dict:
+def _resolve_timeout(timeout: int | None = None) -> int:
+    if timeout is not None and timeout > 0:
+        return int(timeout)
+    raw = os.environ.get("FW_PROPOSAL_TIMEOUT_SEC", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_TIMEOUT_SEC
+
+
+def _read_http_error_detail(exc: urllib.error.HTTPError, limit: int = 300) -> str:
+    try:
+        raw = exc.read()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def _post_json(
+    url: str,
+    headers: dict[str, str],
+    body: dict,
+    opener=None,
+    timeout: int | None = None,
+    *,
+    max_attempts: int = 2,
+    sleep_fn=time.sleep,
+) -> dict:
+    eff_timeout = _resolve_timeout(timeout)
+    attempts = max(1, int(max_attempts))
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -132,8 +184,23 @@ def _post_json(url: str, headers: dict[str, str], body: dict, opener=None, timeo
         method="POST",
     )
     open_fn = opener if opener is not None else urllib.request.urlopen
-    with open_fn(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    for attempt in range(1, attempts + 1):
+        try:
+            with open_fn(req, timeout=eff_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            detail = _read_http_error_detail(exc)
+            if exc.code in RETRYABLE_HTTP_CODES and attempt < attempts:
+                sleep_fn(2)
+                continue
+            reason = f"{exc.reason} — {detail}" if detail else str(exc.reason)
+            raise urllib.error.HTTPError(exc.url, exc.code, reason, exc.hdrs, None) from None
+        except (TimeoutError, socket.timeout):
+            if attempt < attempts:
+                sleep_fn(2)
+                continue
+            raise
+    raise RuntimeError("Unreachable retry loop termination")
 
 
 def _call_openai(messages: list[dict], model: str, api_key: str, base_url: str, effort: str, opener=None) -> str:
@@ -233,6 +300,11 @@ def normalize_result(raw: dict, fallback_track: str) -> dict:
         criteria[name] = {"rating": rating, "rationale": str(item.get("rationale") or "").strip()}
     clarifications = [str(x).strip() for x in (raw.get("clarifications") or []) if str(x).strip()]
     risks = [str(x).strip() for x in (raw.get("engineering_risks") or []) if str(x).strip()]
+    raw_potential = raw.get("frontier_potential") if isinstance(raw.get("frontier_potential"), dict) else {}
+    pot_rating = str(raw_potential.get("rating") or "uncertain").strip().lower()
+    if pot_rating not in FRONTIER_POTENTIAL_BADGES:
+        pot_rating = "uncertain"
+    pot_rationale = str(raw_potential.get("rationale") or "").strip()
     raw_fit = raw.get("author_fit") if isinstance(raw.get("author_fit"), dict) else {}
     fit_rating = str(raw_fit.get("rating") or "unknown").strip().lower()
     if fit_rating not in AUTHOR_FIT_BADGES:
@@ -248,6 +320,7 @@ def normalize_result(raw: dict, fallback_track: str) -> dict:
         "track": track,
         "domain": str(raw.get("domain") or "Unclassified").strip(),
         "confidence": confidence,
+        "frontier_potential": {"rating": pot_rating, "rationale": pot_rationale},
         "author_fit": {"rating": fit_rating, "rationale": fit_rationale},
         "coi": {"status": coi_status, "note": coi_note},
         "summary": str(raw.get("summary") or "").strip(),
@@ -346,6 +419,15 @@ def render_proposal_comment(
     confidence = result.get("confidence", "medium")
     model = result.get("model", "")
 
+    potential = result.get("frontier_potential") if isinstance(result.get("frontier_potential"), dict) else {}
+    pot_rating = str(potential.get("rating") or "uncertain").strip().lower()
+    pot_badge = FRONTIER_POTENTIAL_BADGES.get(pot_rating, FRONTIER_POTENTIAL_BADGES["uncertain"])
+    pot_rationale = str(potential.get("rationale") or "").strip()
+    pot_line = f"- **Frontier Potential**: {pot_badge}"
+    if pot_rationale:
+        pot_line += f" — {pot_rationale}"
+    pot_line += " <sub>estimated tier headroom (Frontier / Core / Lite)</sub>"
+
     author_fit = result.get("author_fit") if isinstance(result.get("author_fit"), dict) else {}
     fit_rating = str(author_fit.get("rating") or "unknown").strip().lower()
     fit_badge = AUTHOR_FIT_BADGES.get(fit_rating, AUTHOR_FIT_BADGES["unknown"])
@@ -370,6 +452,7 @@ def render_proposal_comment(
         "",
         f"**Signal**: {badge} · **Confidence**: `{confidence}` · **Track**: `{track}` · **Domain**: {domain}",
         "",
+        pot_line,
         fit_line,
         coi_line,
         "",
