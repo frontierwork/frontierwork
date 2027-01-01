@@ -26,6 +26,7 @@ from common import (
     strip_markdown_blocks,
 )
 import discord_notify
+import gdrive_intake
 import pr_land
 import pr_overview
 import proposal_handler
@@ -314,6 +315,8 @@ def execute_decline(
         hf_write_token,
         discord_webhook or "",
         os.environ.get("DISCORD_WEBHOOK_URL", ""),
+        os.environ.get("GDRIVE_BRIDGE_URL", ""),
+        os.environ.get("GDRIVE_BRIDGE_SECRET", ""),
     ]
 
     def _post_err(title: str, detail: str) -> None:
@@ -457,6 +460,17 @@ def execute_decline(
                     proposal_status_summary = f"Closed Proposal #{proposal_number} (`proposal:closed`)"
                 else:
                     warnings.append(f"Failed to close linked Proposal Issue #{proposal_number} (HTTP {pclose_code}).")
+        try:
+            revoke_res = gdrive_intake.revoke_intake_folder(
+                proposal_number,
+                reason=f"declined via PR #{pr_number}",
+            )
+            if revoke_res.get("ok") and revoke_res.get("status") == "revoked":
+                completed_steps.append(
+                    f"Revoked external Google Drive intake access on `{revoke_res.get('folder_name') or f'issue-{proposal_number}'}`."
+                )
+        except Exception:
+            pass
 
     hf_summary = ""
     if not keep_proposal and pr_kind == "new task":

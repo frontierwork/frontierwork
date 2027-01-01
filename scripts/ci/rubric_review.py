@@ -538,18 +538,21 @@ def render_approval_comment(
     repo: str,
     assignee: str = "",
     proposer: str = "",
+    intake_note: str = "",
 ) -> str:
     mention = f" (paired contact: {assignee})" if assignee else ""
     cc_line = f"\ncc {proposer}\n" if proposer else ""
+    intake_block = f"\n{intake_note.strip()}\n" if intake_note and intake_note.strip() else ""
     if track == "track-b":
         return (
             f"### ✅ Proposal Approved — Track B (Domain Expert Co-Creation){mention}\n\n"
             "Thank you for proposing a real professional workflow for FrontierWork! "
-            "Your proposal has been approved (`proposal:accepted`).\n\n"
+            "Your proposal has been approved (`proposal:accepted`).\n"
+            f"{intake_block}\n"
             "#### What happens next (zero GitHub / Docker required)\n"
             "1. **No GitHub, Hugging Face, or Docker setup is needed on your side.** "
             "A paired Core Contributor will reach out using the email or Discord handle you submitted in the proposal form.\n"
-            "2. Please prepare a private shared folder link (for example, Google Drive or an institutional file share) containing:\n"
+            "2. Upload your project materials to your private Google Drive intake folder (or a restricted share link with your paired engineer) containing:\n"
             "   - The **desensitized starting project archive** (remove credentials/tokens, personal data, internal hostnames, and unlicensed files).\n"
             "   - The **natural original request** (one concise paragraph, not a step-by-step checklist).\n"
             "   - Your **acceptance and rejection boundaries** (what makes a delivery acceptable, and what broken behaviors or shortcuts would cause you to reject it).\n"
@@ -561,7 +564,8 @@ def render_approval_comment(
     repo_name = repo.split("/")[-1]
     return (
         f"### ✅ Proposal Approved — Track A (Independent Engineering){mention}\n\n"
-        "Your proposal has been approved (`proposal:accepted`)! You can now build and submit the task PR.\n\n"
+        "Your proposal has been approved (`proposal:accepted`)! You can now build and submit the task PR.\n"
+        f"{intake_block}\n"
         "#### Next Steps (Track A)\n"
         "1. **Fork the repository and clone your fork**:\n"
         f"   - Fork `https://github.com/{repo}` to your own GitHub account (or run `gh repo fork {repo} --clone`).\n"
@@ -578,7 +582,7 @@ def render_approval_comment(
         "   python3 -m frontierwork admit --docker tasks/<task-id>\n"
         "   python3 -m frontierwork check\n"
         "   ```\n"
-        "3. **Submit task data via two-tier Hugging Face Pull Requests** (`runtime.tar.zst` -> auto-gated `frontierwork/frontierwork-data`; `admit.tar.zst` -> manual-gated `frontierwork/frontierwork-reference`, or personal private `--staging-repo` for external contributors; see `skills/sync-data/SKILL.md`):\n"
+        "3. **Submit task data via two-tier Hugging Face Pull Requests** (`runtime.tar.zst` -> auto-gated `frontierwork/frontierwork-data`; `admit.tar.zst` -> manual-gated `frontierwork/frontierwork-reference`, personal private `--staging-repo`, or your private Google Drive intake folder; see `skills/sync-data/SKILL.md`):\n"
         "   ```bash\n"
         "   HF_TOKEN=... python3 skills/sync-data/sync.py push tasks/<task-id>\n"
         "   ```\n"
