@@ -602,6 +602,26 @@ class TestSplitReferenceRepo(unittest.TestCase):
         self.assertEqual(cross_req.get_method(), "HEAD")
         self.assertIsNone(cross_req.get_header("Authorization"))
 
+        get_req = pr_overview.urllib.request.Request(
+            "https://huggingface.co/datasets/frontierwork/frontierwork-reference/resolve/main/a/manifest.json",
+            headers={"Authorization": "Bearer secret-token", "User-Agent": "ua"},
+            method="GET",
+        )
+        cross_get_req = redir.redirect_request(get_req, None, 302, "Found", {}, "https://cas-bridge.xethub.hf.co/manifest")
+        self.assertEqual(cross_get_req.get_method(), "GET")
+        self.assertIsNone(cross_get_req.get_header("Authorization"))
+
+        mixed_body = (
+            "- [x] Runtime HF Pull Request on `frontierwork/frontierwork-data`: `refs/pr/42`\n"
+            "- [ ] Reference HF Pull Request on `frontierwork/frontierwork-reference`: `refs/pr/<M>`\n"
+            "- [x] Alternative handoff: https://huggingface.co/datasets/alice/fw-demo/discussions/1\n"
+        )
+        mixed_refs = pr_overview.parse_hf_references(mixed_body)
+        self.assertEqual(mixed_refs["mode"], "single")
+        self.assertEqual(mixed_refs["runtime"]["repo"], pr_overview.DEFAULT_HF_REPO)
+        self.assertEqual(mixed_refs["runtime"]["rev"], "refs/pr/42")
+        self.assertEqual(mixed_refs["runtime"]["pr_num"], 42)
+
         res_renamed_data = land_gate.run_gate(
             repo="frontierwork/frontierwork",
             pr_number=20,

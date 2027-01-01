@@ -328,7 +328,6 @@ def parse_hf_reference(pr_body: str) -> tuple[str, str, int | None]:
     return hf_repo, hf_rev, pr_num
 
 
-HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 EXPLICIT_REPO_PR_RE = re.compile(
     r"(frontierwork/frontierwork-(?:data|reference))(?:(?!frontierwork/frontierwork-)[^\n]){0,140}?(?:refs/pr/|/discussions/)(\d+)\b"
 )
@@ -362,6 +361,12 @@ def parse_hf_references(pr_body: str) -> dict:
             "mode": "dual",
             "runtime": rt_ref or {"repo": DEFAULT_HF_REPO, "rev": "main", "pr_num": None},
             "admit": ad_ref,
+        }
+    if rt_ref is not None:
+        return {
+            "mode": "single",
+            "runtime": rt_ref,
+            "admit": None,
         }
     hf_repo, hf_rev, pr_num = parse_hf_reference(cleaned)
     return {
@@ -542,7 +547,7 @@ def verify_hf_manifest(
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
-    open_fn = opener if opener is not None else urllib.request.urlopen
+    open_fn = opener if opener is not None else _safe_head_open
     try:
         with open_fn(req, timeout=20) as resp:
             status = getattr(resp, "status", 200)
