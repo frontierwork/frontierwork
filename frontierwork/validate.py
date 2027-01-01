@@ -43,8 +43,26 @@ def _listed(task) -> set:
         return set()
 
 
+def _remove_entries_safe(path: Path) -> bool:
+    remove = path / "remove.txt"
+    if not remove.is_file():
+        return True
+    for raw in text.read(remove).splitlines():
+        rel = raw.strip()
+        if not rel:
+            continue
+        if rel.startswith("/") or "\\" in rel or rel in (".", ".."):
+            return False
+        parts = Path(rel).parts
+        if any(seg in ("..", "") for seg in parts):
+            return False
+    return True
+
+
 def _submission_ok(path: Path, listed: bool = False) -> bool:
     remove = path / "remove.txt"
+    if not _remove_entries_safe(path):
+        return False
     return listed or bool(_tree_files(path / "files")) or (remove.is_file() and text.read(remove).strip() != "")
 
 
@@ -300,6 +318,8 @@ def _check_data(task, r):
         r.add("data-manifest", manifest, str(exc))
         return
     if recorded is None:
+        if task.path.parent.name in ("tasks", "lite") and (task.path.parent.parent / ".git").exists() and data.part_names(task.path):
+            r.add("data-manifest", manifest, "formal tasks under tasks/ and lite/ must externalize data directories via save")
         if ignore.is_file():
             r.add("data-ignore", ignore, f"there is no {spec.DATA}")
         return

@@ -45,6 +45,7 @@ import pr_overview
 
 HF_API_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = pr_overview.DEFAULT_HF_REPO
+DEFAULT_HF_ADMIT_REPO = pr_overview.DEFAULT_HF_ADMIT_REPO
 TOML_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 RELEASE_ASSIGN_RE = re.compile(r'^(\s*release\s*=\s*)(["\'])(candidate|admitted|lite)\2(\s*)$')
 DATA_JSON_PATH_RE = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$")
@@ -299,6 +300,98 @@ def close_superseded_hf_prs(
     return closed
 
 
+def _inspect_single_tier_state(
+    task_id: str,
+    data_json: dict,
+    tier: str,
+    target_repo: str,
+    hf_pr_num: int | None,
+    hf_token: str,
+    *,
+    opener=None,
+) -> dict:
+    main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
+        task_id, data_json, target_repo, "main", hf_token, tier=tier, verify_blobs=True, opener=opener
+    )
+    if main_ok:
+        return {
+            "ok": True,
+            "tier": tier,
+            "state": "already_merged",
+            "hf_repo": target_repo,
+            "hf_pr_num": hf_pr_num,
+            "remote": main_rem,
+            "detail": f"Already on `{target_repo}` `main` ({main_msg})",
+        }
+    if hf_pr_num is not None:
+        pr_ok, pr_msg, pr_rem = pr_overview.verify_hf_manifest(
+            task_id, data_json, target_repo, f"refs/pr/{hf_pr_num}", hf_token, tier=tier, verify_blobs=True, opener=opener
+        )
+        if not pr_ok:
+            return {
+                "ok": False,
+                "tier": tier,
+                "state": "mismatch",
+                "hf_repo": target_repo,
+                "hf_pr_num": hf_pr_num,
+                "remote": pr_rem,
+                "detail": f"Paired {tier} HF PR `refs/pr/{hf_pr_num}` on `{target_repo}` failed verification: {pr_msg}",
+            }
+        code, disc = get_hf_pr_status(target_repo, hf_pr_num, hf_token, opener=opener)
+        if code != 200 or not isinstance(disc, dict):
+            return {
+                "ok": False,
+                "tier": tier,
+                "state": "api_error",
+                "hf_repo": target_repo,
+                "hf_pr_num": hf_pr_num,
+                "remote": pr_rem,
+                "detail": f"Could not inspect {tier} HF PR `refs/pr/{hf_pr_num}` on `{target_repo}` (HTTP {code}).",
+            }
+        if not disc.get("isPullRequest"):
+            return {
+                "ok": False,
+                "tier": tier,
+                "state": "not_pr",
+                "hf_repo": target_repo,
+                "hf_pr_num": hf_pr_num,
+                "remote": pr_rem,
+                "detail": f"HF discussion `#{hf_pr_num}` on `{target_repo}` is not a pull request.",
+            }
+        status = str(disc.get("status") or "").lower()
+        if status == "open":
+            return {
+                "ok": True,
+                "tier": tier,
+                "state": "ready_to_merge",
+                "hf_repo": target_repo,
+                "hf_pr_num": hf_pr_num,
+                "remote": pr_rem,
+                "detail": f"{tier.title()} HF PR `refs/pr/{hf_pr_num}` on `{target_repo}` is open and matches `data.json` ({pr_msg})",
+            }
+        return {
+            "ok": False,
+            "tier": tier,
+            "state": f"hf_{status or 'unknown'}",
+            "hf_repo": target_repo,
+            "hf_pr_num": hf_pr_num,
+            "remote": pr_rem,
+            "detail": (
+                f"{tier.title()} HF PR `refs/pr/{hf_pr_num}` on `{target_repo}` has status `{status or 'unknown'}` "
+                f"and `{target_repo}` `main` does not match `data.json` ({main_msg})."
+            ),
+        }
+    return {
+        "ok": False,
+        "tier": tier,
+        "state": "missing",
+        "hf_repo": target_repo,
+        "hf_pr_num": None,
+        "remote": None,
+        "detail": f"No paired {tier} `refs/pr/<N>` found for `{target_repo}` and `main` does not match ({main_msg}).",
+    }
+
+
 def inspect_hf_data_state(
     task_id: str,
     data_json: dict,
@@ -308,8 +401,47 @@ def inspect_hf_data_state(
     task_path: str = "",
     opener=None,
 ) -> dict:
+    refs = pr_overview.parse_hf_references(pr_body)
+    need_rt, need_ad = pr_overview.required_tiers(data_json)
+
+    if refs["mode"] == "dual":
+        tier_states: dict[str, dict] = {}
+        if need_rt:
+            rt = refs["runtime"]
+            tier_states["runtime"] = _inspect_single_tier_state(
+                task_id, data_json, "runtime", DEFAULT_HF_REPO, rt.get("pr_num"), hf_token, opener=opener
+            )
+        if need_ad:
+            ad = refs["admit"]
+            tier_states["admit"] = _inspect_single_tier_state(
+                task_id, data_json, "admit", DEFAULT_HF_ADMIT_REPO, ad.get("pr_num"), hf_token, opener=opener
+            )
+        all_ok = bool(tier_states) and all(t["ok"] for t in tier_states.values())
+        if all_ok and all(t["state"] == "already_merged" for t in tier_states.values()):
+            agg_state = "already_merged"
+        elif all_ok:
+            agg_state = "ready_to_merge"
+        else:
+            agg_state = next((t["state"] for t in tier_states.values() if not t["ok"]), "mismatch")
+        binding = pr_overview.hf_binding_digest(
+            (tier_states.get("runtime") or {}).get("remote"),
+            (tier_states.get("admit") or {}).get("remote"),
+        )
+        return {
+            "ok": all_ok,
+            "mode": "dual",
+            "state": agg_state,
+            "hf_repo": DEFAULT_HF_REPO,
+            "hf_pr_num": (tier_states.get("runtime") or {}).get("hf_pr_num"),
+            "admit_repo": DEFAULT_HF_ADMIT_REPO,
+            "admit_pr_num": (tier_states.get("admit") or {}).get("hf_pr_num"),
+            "tiers": tier_states,
+            "hf_binding": binding,
+            "detail": " · ".join(t["detail"] for t in tier_states.values()),
+        }
+
     hf_repo, hf_rev, hf_pr_num = pr_overview.parse_hf_reference(pr_body)
-    main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+    main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
         task_id,
         data_json,
         DEFAULT_HF_REPO,
@@ -320,14 +452,72 @@ def inspect_hf_data_state(
     if main_ok:
         return {
             "ok": True,
+            "mode": "single",
             "state": "already_merged",
             "hf_repo": DEFAULT_HF_REPO,
             "hf_pr_num": hf_pr_num,
+            "hf_binding": pr_overview.hf_binding_digest(main_rem),
             "detail": f"Already on `{DEFAULT_HF_REPO}` `main` ({main_msg})",
         }
 
+    if isinstance(main_rem, dict) and main_rem.get("tier") == "runtime" and need_ad:
+        rt_state = _inspect_single_tier_state(
+            task_id, data_json, "runtime", DEFAULT_HF_REPO, hf_pr_num, hf_token, opener=opener
+        )
+        ad_state = _inspect_single_tier_state(
+            task_id, data_json, "admit", DEFAULT_HF_ADMIT_REPO, None, hf_token, opener=opener
+        )
+        tier_states = {"runtime": rt_state, "admit": ad_state}
+        all_ok = rt_state["ok"] and ad_state["ok"]
+        agg_state = "already_merged" if (all_ok and rt_state["state"] == "already_merged" and ad_state["state"] == "already_merged") else (
+            "ready_to_merge" if all_ok else (ad_state["state"] if not ad_state["ok"] else rt_state["state"])
+        )
+        return {
+            "ok": all_ok,
+            "mode": "dual",
+            "state": agg_state,
+            "hf_repo": DEFAULT_HF_REPO,
+            "hf_pr_num": rt_state.get("hf_pr_num"),
+            "admit_repo": DEFAULT_HF_ADMIT_REPO,
+            "admit_pr_num": ad_state.get("hf_pr_num"),
+            "tiers": tier_states,
+            "hf_binding": pr_overview.hf_binding_digest(rt_state.get("remote"), ad_state.get("remote")),
+            "detail": " · ".join(t["detail"] for t in tier_states.values()),
+        }
+
+    if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO and need_ad:
+        _, _, rt_rem_probe = pr_overview.verify_hf_manifest(
+            task_id, data_json, DEFAULT_HF_REPO, f"refs/pr/{hf_pr_num}", hf_token, tier="runtime", opener=opener
+        )
+        if isinstance(rt_rem_probe, dict) and rt_rem_probe.get("tier") == "runtime":
+            rt_state = _inspect_single_tier_state(
+                task_id, data_json, "runtime", DEFAULT_HF_REPO, hf_pr_num, hf_token, opener=opener
+            )
+            ad_state = _inspect_single_tier_state(
+                task_id, data_json, "admit", DEFAULT_HF_ADMIT_REPO, None, hf_token, opener=opener
+            )
+            tier_states = {"runtime": rt_state, "admit": ad_state}
+            all_ok = rt_state["ok"] and ad_state["ok"]
+            agg_state = (
+                "already_merged"
+                if (all_ok and rt_state["state"] == "already_merged" and ad_state["state"] == "already_merged")
+                else ("ready_to_merge" if all_ok else (ad_state["state"] if not ad_state["ok"] else rt_state["state"]))
+            )
+            return {
+                "ok": all_ok,
+                "mode": "dual",
+                "state": agg_state,
+                "hf_repo": DEFAULT_HF_REPO,
+                "hf_pr_num": rt_state.get("hf_pr_num"),
+                "admit_repo": DEFAULT_HF_ADMIT_REPO,
+                "admit_pr_num": ad_state.get("hf_pr_num"),
+                "tiers": tier_states,
+                "hf_binding": pr_overview.hf_binding_digest(rt_state.get("remote"), ad_state.get("remote")) if all_ok else "",
+                "detail": " · ".join(t["detail"] for t in tier_states.values()),
+            }
+
     if hf_pr_num is not None and hf_repo == DEFAULT_HF_REPO:
-        pr_ok, pr_msg, _ = pr_overview.verify_hf_manifest(
+        pr_ok, pr_msg, pr_rem = pr_overview.verify_hf_manifest(
             task_id,
             data_json,
             hf_repo,
@@ -338,42 +528,52 @@ def inspect_hf_data_state(
         if not pr_ok:
             return {
                 "ok": False,
+                "mode": "single",
                 "state": "mismatch",
                 "hf_repo": hf_repo,
                 "hf_pr_num": hf_pr_num,
+                "hf_binding": "",
                 "detail": f"Paired HF PR `refs/pr/{hf_pr_num}` failed verification: {pr_msg}",
             }
         code, disc = get_hf_pr_status(hf_repo, hf_pr_num, hf_token, opener=opener)
         if code != 200 or not isinstance(disc, dict):
             return {
                 "ok": False,
+                "mode": "single",
                 "state": "api_error",
                 "hf_repo": hf_repo,
                 "hf_pr_num": hf_pr_num,
+                "hf_binding": "",
                 "detail": f"Could not inspect HF PR `refs/pr/{hf_pr_num}` status (HTTP {code}).",
             }
         if not disc.get("isPullRequest"):
             return {
                 "ok": False,
+                "mode": "single",
                 "state": "not_pr",
                 "hf_repo": hf_repo,
                 "hf_pr_num": hf_pr_num,
+                "hf_binding": "",
                 "detail": f"HF discussion `#{hf_pr_num}` is not a pull request.",
             }
         status = str(disc.get("status") or "").lower()
         if status == "open":
             return {
                 "ok": True,
+                "mode": "single",
                 "state": "ready_to_merge",
                 "hf_repo": hf_repo,
                 "hf_pr_num": hf_pr_num,
+                "hf_binding": pr_overview.hf_binding_digest(pr_rem),
                 "detail": f"HF PR `refs/pr/{hf_pr_num}` is open and matches `data.json` ({pr_msg})",
             }
         return {
             "ok": False,
+            "mode": "single",
             "state": f"hf_{status or 'unknown'}",
             "hf_repo": hf_repo,
             "hf_pr_num": hf_pr_num,
+            "hf_binding": "",
             "detail": (
                 f"HF PR `refs/pr/{hf_pr_num}` has status `{status or 'unknown'}` "
                 f"and `{DEFAULT_HF_REPO}` `main` does not match `data.json` ({main_msg})."
@@ -384,9 +584,11 @@ def inspect_hf_data_state(
         shown_path = task_path or f"tasks/{task_id}"
         return {
             "ok": False,
+            "mode": "single",
             "state": "needs_mirror",
             "hf_repo": hf_repo,
             "hf_pr_num": None,
+            "hf_binding": "",
             "detail": (
                 f"Staging HF dataset `{hf_repo}` is not merged onto `{DEFAULT_HF_REPO}` `main`. "
                 f"Mirror it first with `HF_TOKEN=... python3 -B skills/sync-data/sync.py mirror {shown_path} --from {hf_repo} --direct`."
@@ -395,9 +597,11 @@ def inspect_hf_data_state(
 
     return {
         "ok": False,
+        "mode": "single",
         "state": "missing",
         "hf_repo": DEFAULT_HF_REPO,
         "hf_pr_num": None,
+        "hf_binding": "",
         "detail": f"No paired `refs/pr/<N>` reference found in PR body and `{DEFAULT_HF_REPO}` `main` does not match ({main_msg}).",
     }
 
@@ -692,11 +896,32 @@ def run_preflight(
     )
     items.append((up_to_date_ok, f"Up-to-date with `{base_ref}`", up_to_date_detail))
 
-    files = (
-        list_files_fn(repo, pr_number, token)
-        if list_files_fn is not None
-        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
-    )
+    if list_files_fn is not None:
+        files = list_files_fn(repo, pr_number, token)
+    else:
+        files, files_err = pr_overview._list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+        if files_err:
+            items.append((False, "PR file listing", files_err))
+            return {
+                "ok": False,
+                "items": items,
+                "pr": pr,
+                "head_sha": head_sha,
+                "base_ref": base_ref,
+                "pr_kind": "unknown",
+                "task_ids": [],
+                "task_id": "",
+                "source_root": "tasks",
+                "target_root": "tasks",
+                "target_release": "admitted",
+                "lite": bool(lite),
+                "has_data_json": False,
+                "data_json": None,
+                "hf_info": None,
+                "current_release": "",
+                "confirm_info": None,
+                "proposal": None,
+            }
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
     task_roots = pr_overview.task_roots_in_files(files)
@@ -706,8 +931,12 @@ def run_preflight(
         else ([], [], {})
     )
 
+    touches_data_json = any(
+        DATA_JSON_PATH_RE.match(str(item.get("filename") or ""))
+        for item in files
+    )
     if head_sha:
-        preflight_required = REQUIRED_CHECKS if pr_kind == "new task" else LAND_REQUIRED_CHECKS
+        preflight_required = REQUIRED_CHECKS if (pr_kind == "new task" or touches_data_json) else LAND_REQUIRED_CHECKS
         checks = evaluate_required_checks(
             repo,
             head_sha,
@@ -856,6 +1085,23 @@ def run_preflight(
         data_task_id = task_id
         data_task_root = source_root
     elif pr_kind == "task fix":
+        present_data_tids = {
+            m.group(2)
+            for item in files
+            if str(item.get("status") or "") != "removed"
+            and (m := DATA_JSON_PATH_RE.match(str(item.get("filename") or "")))
+        }
+        removed_data = []
+        for item in files:
+            fn = str(item.get("filename") or "")
+            prev_fn = str(item.get("previous_filename") or "")
+            st = str(item.get("status") or "")
+            if st == "removed" and (m := DATA_JSON_PATH_RE.match(fn)) and m.group(2) not in present_data_tids:
+                removed_data.append(fn)
+            elif prev_fn and prev_fn != fn and (mp := DATA_JSON_PATH_RE.match(prev_fn)) and mp.group(2) not in present_data_tids:
+                removed_data.append(prev_fn)
+        if removed_data:
+            items.append((False, "External data (`data.json`)", f"Formal task cannot remove `{removed_data[0]}`"))
         touched_data = [
             (m.group(1), m.group(2))
             for item in files
@@ -872,8 +1118,25 @@ def run_preflight(
     hf_info = None
     if data_task_id and head_sha:
         data_path = f"{data_task_root}/{data_task_id}/data.json"
-        data_text = read_file(repo, data_path, head_sha, token)
-        if data_text:
+        if fetch_file_fn is not None:
+            data_text = read_file(repo, data_path, head_sha, token)
+            d_status = "ok" if data_text is not None else "missing"
+            d_err = ""
+        else:
+            d_status, data_text, d_err = pr_overview._fetch_file_strict(
+                repo, data_path, head_sha, token, api_fn=api_fn
+            )
+        pr_lists_data = any(
+            str(item.get("filename") or "") == data_path or str(item.get("previous_filename") or "") == data_path
+            for item in files
+        )
+        if d_status == "error":
+            items.append((False, "External data (`data.json`)", d_err or f"Could not fetch `{data_path}`"))
+        elif d_status == "missing" and pr_lists_data:
+            items.append((False, "External data (`data.json`)", f"`{data_path}` is missing or was removed at `{head_sha[:7]}`"))
+        elif d_status == "ok" and not (data_text or "").strip():
+            items.append((False, "External data (`data.json`)", f"`{data_path}` is empty at `{head_sha[:7]}`"))
+        elif d_status == "ok" and data_text is not None:
             has_data_json = True
             try:
                 data_json = json.loads(data_text)
@@ -888,6 +1151,20 @@ def run_preflight(
                     opener=hf_opener,
                 )
                 items.append((bool(hf_info["ok"]), "HF `manifest.json` parity", hf_info["detail"]))
+                confirmed_hf = str((confirm_info or {}).get("hf_binding") or "")
+                current_hf = str(hf_info.get("hf_binding") or "")
+                if pr_kind == "new task" and hf_info.get("mode") == "dual" and not confirmed_hf:
+                    items.append((
+                        False,
+                        "HF confirmation binding",
+                        "Provider `/confirm` marker has no bound HF archive digest; re-run `/confirm` after verifying both HF PRs.",
+                    ))
+                elif confirmed_hf and (not current_hf or confirmed_hf != current_hf):
+                    items.append((
+                        False,
+                        "HF confirmation binding",
+                        f"HF archive digest changed since `/confirm` (`{confirmed_hf}` -> `{current_hf or 'missing'}`); re-run `/confirm` before `/land`.",
+                    ))
             except Exception as exc:
                 items.append((False, "External data (`data.json`)", f"Invalid `{data_path}`: {exc}"))
             if not dry_run and not hf_write_token:
@@ -964,14 +1241,25 @@ def render_preflight_report(
         target_release = str(plan.get("target_release") or ("lite" if is_lite else "admitted"))
         if plan.get("has_data_json"):
             hf_info = plan.get("hf_info") or {}
-            if hf_info.get("state") == "already_merged":
-                steps.append(f"Skip HF PR merge (`{DEFAULT_HF_REPO}` `main` already matches `data.json`).")
-            else:
-                steps.append(f"Merge HF PR `refs/pr/{hf_info.get('hf_pr_num')}` into `{DEFAULT_HF_REPO}` `main`.")
             split_flag = f"--split {plan['task_id']}={'lite' if target_release == 'lite' else 'core'}" if plan.get("task_id") else ""
-            meta_cmd = f"python3 skills/sync-data/sync.py publish-meta --direct{' ' + split_flag if split_flag else ''}"
-            steps.append(f"Run `{meta_cmd}` to refresh HF dataset card.")
-            steps.append(f"Verify `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+            if hf_info.get("mode") == "dual":
+                for tname, tinfo in (hf_info.get("tiers") or {}).items():
+                    trepo = tinfo["hf_repo"]
+                    if tinfo.get("state") == "already_merged":
+                        steps.append(f"Skip {tname} HF PR merge (`{trepo}` `main` already matches `data.json`).")
+                    else:
+                        steps.append(f"Merge {tname} HF PR `refs/pr/{tinfo.get('hf_pr_num')}` into `{trepo}` `main`.")
+                    meta_cmd = f"python3 skills/sync-data/sync.py publish-meta --tier {tname} --direct{' ' + split_flag if split_flag else ''}"
+                    steps.append(f"Run `{meta_cmd}` to refresh `{trepo}` dataset card.")
+                    steps.append(f"Verify `{tname}` `manifest.json` on `{trepo}` `main` matches `data.json` SHA-256.")
+            else:
+                if hf_info.get("state") == "already_merged":
+                    steps.append(f"Skip HF PR merge (`{DEFAULT_HF_REPO}` `main` already matches `data.json`).")
+                else:
+                    steps.append(f"Merge HF PR `refs/pr/{hf_info.get('hf_pr_num')}` into `{DEFAULT_HF_REPO}` `main`.")
+                meta_cmd = f"python3 skills/sync-data/sync.py publish-meta --direct{' ' + split_flag if split_flag else ''}"
+                steps.append(f"Run `{meta_cmd}` to refresh HF dataset card.")
+                steps.append(f"Verify `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
         if plan.get("pr_kind") == "new task":
             if source_root == target_root and plan.get("current_release") == target_release:
                 steps.append(
@@ -1071,11 +1359,13 @@ def run_publish_meta(
     repo_root: Path,
     hf_write_token: str,
     splits: dict[str, str] | None = None,
+    *,
+    tier: str = "runtime",
 ) -> tuple[bool, str]:
     env = _clean_check_env()
     env["HF_TOKEN"] = hf_write_token
     env["HUGGING_FACE_HUB_TOKEN"] = hf_write_token
-    cmd = [sys.executable, "-B", str(repo_root / "skills" / "sync-data" / "sync.py"), "publish-meta", "--direct"]
+    cmd = [sys.executable, "-B", str(repo_root / "skills" / "sync-data" / "sync.py"), "publish-meta", "--tier", tier, "--direct"]
     for tid, split in sorted((splits or {}).items()):
         if tid and split:
             cmd.extend(["--split", f"{tid}={split}"])
@@ -1534,75 +1824,203 @@ def execute_land(
 
     if plan["has_data_json"]:
         hf_info = plan["hf_info"] or {}
-        if hf_info.get("state") == "already_merged":
-            completed_steps.append(f"HF PR merge skipped (`{DEFAULT_HF_REPO}` `main` already matched `data.json`).")
-        else:
-            hf_pr_num = int(hf_info["hf_pr_num"])
-            mcode, mresp = merge_hf_pr(
-                DEFAULT_HF_REPO,
-                hf_pr_num,
-                hf_write_token,
-                comment=f"Merged via FrontierWork {cmd_label} for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
-                opener=hf_opener,
-            )
-            if not (200 <= mcode < 300 or mcode == 409):
-                _post_err(
-                    f"`{cmd_label}` Failed at Step 1 (HF PR Merge) — PR #{pr_number}",
-                    f"Could not merge HF PR `refs/pr/{hf_pr_num}` on `{DEFAULT_HF_REPO}` (HTTP {mcode}): `{mresp}`",
-                )
-                return 1
-            completed_steps.append(f"Merged HF PR `refs/pr/{hf_pr_num}` into `{DEFAULT_HF_REPO}` `main`.")
-
-        split_overrides = {task_id: ("lite" if is_lite else "core")} if task_id else None
+        split_overrides = {task_id: ("lite" if (is_lite or source_root == "lite") else "core")} if task_id else None
         pub_params = inspect.signature(publish_meta_fn).parameters
-        if "splits" in pub_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pub_params.values()):
-            meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token, splits=split_overrides)
-        else:
-            meta_ok, meta_out = publish_meta_fn(repo_root, hf_write_token)
-        if not meta_ok:
-            _post_err(
-                f"`{cmd_label}` Failed at Step 2 (HF Dataset Card Refresh) — PR #{pr_number}",
-                f"`skills/sync-data/sync.py publish-meta --direct` failed:\n```\n{meta_out}\n```",
-            )
-            return 1
-        completed_steps.append("Refreshed HF dataset metadata (`skills/sync-data/sync.py publish-meta --direct`).")
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pub_params.values())
 
-        main_ok = False
-        main_msg = ""
-        for attempt in range(3):
-            main_ok, main_msg, _ = pr_overview.verify_hf_manifest(
+        def _call_publish_meta(tier_name: str) -> tuple[bool, str]:
+            kwargs = {}
+            if "splits" in pub_params or accepts_kwargs:
+                kwargs["splits"] = split_overrides
+            if "tier" in pub_params or accepts_kwargs:
+                kwargs["tier"] = tier_name
+            return publish_meta_fn(repo_root, hf_write_token, **kwargs)
+
+        expected_binding = str(hf_info.get("hf_binding") or "")
+        if hf_info.get("mode") == "dual":
+            tier_summaries: list[str] = []
+            verified_remotes: dict[str, dict | None] = {"runtime": None, "admit": None}
+            for tname, tinfo in (hf_info.get("tiers") or {}).items():
+                trepo = tinfo["hf_repo"]
+                if tinfo.get("state") == "already_merged":
+                    completed_steps.append(f"{tname.title()} HF PR merge skipped (`{trepo}` `main` already matched `data.json`).")
+                else:
+                    tpr = int(tinfo["hf_pr_num"])
+                    mcode, mresp = merge_hf_pr(
+                        trepo,
+                        tpr,
+                        hf_write_token,
+                        comment=f"Merged via FrontierWork {cmd_label} for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
+                        opener=hf_opener,
+                    )
+                    if mcode == 409:
+                        chk_ok, chk_msg, _ = pr_overview.verify_hf_manifest(
+                            task_id, plan["data_json"], trepo, "main", hf_write_token, tier=tname, opener=hf_opener
+                        )
+                        if not chk_ok:
+                            _post_err(
+                                f"`{cmd_label}` Failed at Step 1 ({tname.title()} HF PR Conflict) — PR #{pr_number}",
+                                f"HF PR `refs/pr/{tpr}` on `{trepo}` returned HTTP 409 and `main` does not match: {chk_msg}",
+                            )
+                            return 1
+                        completed_steps.append(f"{tname.title()} HF PR `refs/pr/{tpr}` already merged on `{trepo}` `main`.")
+                    elif not (200 <= mcode < 300):
+                        _post_err(
+                            f"`{cmd_label}` Failed at Step 1 ({tname.title()} HF PR Merge) — PR #{pr_number}",
+                            f"Could not merge {tname} HF PR `refs/pr/{tpr}` on `{trepo}` (HTTP {mcode}): `{mresp}`",
+                        )
+                        return 1
+                    else:
+                        completed_steps.append(f"Merged {tname} HF PR `refs/pr/{tpr}` into `{trepo}` `main`.")
+
+                main_ok = False
+                main_msg = ""
+                main_rem = None
+                for attempt in range(3):
+                    main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
+                        task_id,
+                        plan["data_json"],
+                        trepo,
+                        "main",
+                        hf_write_token,
+                        tier=tname,
+                        opener=hf_opener,
+                    )
+                    if main_ok:
+                        break
+                    if attempt < 2:
+                        sleep_fn(2)
+                if not main_ok:
+                    _post_err(
+                        f"`{cmd_label}` Failed at Step 2 ({tname.title()} HF `main` Manifest Verification) — PR #{pr_number}",
+                        f"Manifest verification on `{trepo}` `main` failed after merge: {main_msg}",
+                    )
+                    return 1
+                verified_remotes[tname] = main_rem
+                tier_summaries.append(f"{tname}: `{trepo}` `main` ({main_msg})")
+                completed_steps.append(f"Verified `{tname}` `manifest.json` on `{trepo}` `main` matches `data.json` SHA-256.")
+
+                meta_ok, meta_out = _call_publish_meta(tname)
+                if not meta_ok:
+                    _post_err(
+                        f"`{cmd_label}` Failed at Step 3 ({tname.title()} HF Dataset Card Refresh) — PR #{pr_number}",
+                        f"`skills/sync-data/sync.py publish-meta --tier {tname} --direct` failed:\n```\n{meta_out}\n```",
+                    )
+                    return 1
+                completed_steps.append(f"Refreshed `{trepo}` dataset metadata (`publish-meta --tier {tname} --direct`).")
+
+            final_ok, final_msg, final_meta = pr_overview.verify_hf_dual_manifests(
                 task_id,
                 plan["data_json"],
-                DEFAULT_HF_REPO,
-                "main",
+                "",
                 hf_write_token,
+                force_main=True,
+                verify_blobs=True,
                 opener=hf_opener,
             )
-            if main_ok:
-                break
-            if attempt < 2:
-                sleep_fn(2)
-        if not main_ok:
-            _post_err(
-                f"`{cmd_label}` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
-                f"Manifest verification on `{DEFAULT_HF_REPO}` `main` failed after merge: {main_msg}",
-            )
-            return 1
-        hf_completed = True
-        hf_summary = f"Verified on `{DEFAULT_HF_REPO}` `main` ({main_msg})"
-        completed_steps.append(f"Verified `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
-        if task_id and hf_write_token and close_superseded_hf_fn is not None:
-            closed_hf = close_superseded_hf_fn(
-                DEFAULT_HF_REPO,
-                task_id,
-                hf_info.get("hf_pr_num"),
-                hf_write_token,
-                pr_number=pr_number,
-                opener=hf_opener,
-            )
-            if closed_hf:
-                refs = ", ".join(f"`refs/pr/{n}`" for n in closed_hf)
-                completed_steps.append(f"Closed superseded HF PR(s) for `{task_id}`: {refs}.")
+            if not final_ok:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (Final Dual-Repo Main Verification) — PR #{pr_number}",
+                    f"Final dual-repo `main` check failed before GitHub release: {final_msg}",
+                )
+                return 1
+            actual_binding = str(final_meta.get("binding") or "")
+            if expected_binding and actual_binding != expected_binding:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (HF Archive Binding Drift) — PR #{pr_number}",
+                    f"Post-merge HF archive digest `{actual_binding or 'missing'}` does not match preflight/confirmed digest `{expected_binding}`; aborting GitHub release.",
+                )
+                return 1
+            for tname, tinfo in (hf_info.get("tiers") or {}).items():
+                trepo = tinfo["hf_repo"]
+                if task_id and hf_write_token and close_superseded_hf_fn is not None:
+                    keep_num = None if tinfo.get("state") == "already_merged" else tinfo.get("hf_pr_num")
+                    closed_hf = close_superseded_hf_fn(
+                        trepo,
+                        task_id,
+                        keep_num,
+                        hf_write_token,
+                        pr_number=pr_number,
+                        opener=hf_opener,
+                    )
+                    if closed_hf:
+                        refs_s = ", ".join(f"`refs/pr/{n}`" for n in closed_hf)
+                        completed_steps.append(f"Closed superseded {tname} HF PR(s) on `{trepo}` for `{task_id}`: {refs_s}.")
+            hf_completed = True
+            hf_summary = " · ".join(tier_summaries)
+        else:
+            if hf_info.get("state") == "already_merged":
+                completed_steps.append(f"HF PR merge skipped (`{DEFAULT_HF_REPO}` `main` already matched `data.json`).")
+            else:
+                hf_pr_num = int(hf_info["hf_pr_num"])
+                mcode, mresp = merge_hf_pr(
+                    DEFAULT_HF_REPO,
+                    hf_pr_num,
+                    hf_write_token,
+                    comment=f"Merged via FrontierWork {cmd_label} for GitHub PR #{pr_number} ({head_sha[:7]}) by @{actor}.",
+                    opener=hf_opener,
+                )
+                if not (200 <= mcode < 300 or mcode == 409):
+                    _post_err(
+                        f"`{cmd_label}` Failed at Step 1 (HF PR Merge) — PR #{pr_number}",
+                        f"Could not merge HF PR `refs/pr/{hf_pr_num}` on `{DEFAULT_HF_REPO}` (HTTP {mcode}): `{mresp}`",
+                    )
+                    return 1
+                completed_steps.append(f"Merged HF PR `refs/pr/{hf_pr_num}` into `{DEFAULT_HF_REPO}` `main`.")
+
+            meta_ok, meta_out = _call_publish_meta("runtime")
+            if not meta_ok:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 2 (HF Dataset Card Refresh) — PR #{pr_number}",
+                    f"`skills/sync-data/sync.py publish-meta --direct` failed:\n```\n{meta_out}\n```",
+                )
+                return 1
+            completed_steps.append("Refreshed HF dataset metadata (`skills/sync-data/sync.py publish-meta --direct`).")
+
+            main_ok = False
+            main_msg = ""
+            main_rem = None
+            for attempt in range(3):
+                main_ok, main_msg, main_rem = pr_overview.verify_hf_manifest(
+                    task_id,
+                    plan["data_json"],
+                    DEFAULT_HF_REPO,
+                    "main",
+                    hf_write_token,
+                    opener=hf_opener,
+                )
+                if main_ok:
+                    break
+                if attempt < 2:
+                    sleep_fn(2)
+            if not main_ok:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (HF `main` Manifest Verification) — PR #{pr_number}",
+                    f"Manifest verification on `{DEFAULT_HF_REPO}` `main` failed after merge: {main_msg}",
+                )
+                return 1
+            actual_binding = pr_overview.hf_binding_digest(main_rem, runtime_repo=DEFAULT_HF_REPO)
+            if expected_binding and actual_binding != expected_binding:
+                _post_err(
+                    f"`{cmd_label}` Failed at Step 3 (HF Archive Binding Drift) — PR #{pr_number}",
+                    f"Post-merge HF archive digest `{actual_binding or 'missing'}` does not match preflight/confirmed digest `{expected_binding}`; aborting GitHub release.",
+                )
+                return 1
+            hf_completed = True
+            hf_summary = f"Verified on `{DEFAULT_HF_REPO}` `main` ({main_msg})"
+            completed_steps.append(f"Verified `manifest.json` on `{DEFAULT_HF_REPO}` `main` matches `data.json` SHA-256.")
+            if task_id and hf_write_token and close_superseded_hf_fn is not None:
+                closed_hf = close_superseded_hf_fn(
+                    DEFAULT_HF_REPO,
+                    task_id,
+                    hf_info.get("hf_pr_num"),
+                    hf_write_token,
+                    pr_number=pr_number,
+                    opener=hf_opener,
+                )
+                if closed_hf:
+                    refs_s = ", ".join(f"`refs/pr/{n}`" for n in closed_hf)
+                    completed_steps.append(f"Closed superseded HF PR(s) for `{task_id}`: {refs_s}.")
 
     merge_sha = head_sha
     if pr_kind == "new task":
@@ -1658,6 +2076,7 @@ def execute_land(
                     completed_steps.append(
                         f'Committed `[metadata].release = "{target_release}"` (`{merge_sha[:7]}`) to `{head_ref}`.'
                     )
+    if pr_kind == "new task" or (pr_kind == "task fix" and plan["has_data_json"]):
         stale_land_ids: set[int] = set()
         if merge_sha == head_sha:
             pre_land = evaluate_required_checks(

@@ -42,6 +42,28 @@ def content_hash(task_dir: Path) -> str:
     return digest.hexdigest()
 
 
+def _sanitize_runs(runs: list) -> list:
+    clean = []
+    for row in runs:
+        constraints = []
+        for item in row.get("constraints", []):
+            entry = {"id": item["id"], "passed": bool(item["passed"])}
+            if item.get("status") == "blocked":
+                entry["status"] = "blocked"
+            constraints.append(entry)
+        clean.append({
+            "run": row["run"],
+            "kind": row["kind"],
+            "reward": row.get("reward"),
+            "constraints": constraints,
+        })
+    return clean
+
+
+def _sanitize_problems(problems: list) -> list:
+    return [{"rule": item["rule"], "where": item.get("where", "")} for item in problems]
+
+
 def build(task_dir: Path, mode: str, image_name: str, platform: str | None, result: dict) -> dict:
     return {
         "format": spec.RECORD_FORMAT,
@@ -51,9 +73,9 @@ def build(task_dir: Path, mode: str, image_name: str, platform: str | None, resu
         "image": image_name,
         "mode": mode,
         "platform": platform,
-        "admitted": result["admitted"],
-        "problems": result["problems"],
-        "runs": result["runs"],
+        "admitted": bool(result["admitted"]),
+        "problems": _sanitize_problems(result.get("problems", [])),
+        "runs": _sanitize_runs(result.get("runs", [])),
     }
 
 
@@ -99,8 +121,8 @@ def _recorded(task: spec.Task, data: dict):
                     "id": c["id"],
                     "passed": c["passed"],
                     "status": c.get("status", "passed" if c["passed"] else "failed"),
-                    "measured": c["detail"],
-                    "error": c["detail"],
+                    "measured": c.get("detail", ""),
+                    "error": c.get("detail", ""),
                 }
                 for c in row["constraints"]
             ],

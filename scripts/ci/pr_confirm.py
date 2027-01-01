@@ -97,8 +97,9 @@ def render_confirm_comment(
     task_id: str = "",
     task_path: str = "",
     proposal_number: int | None = None,
+    hf_binding: str = "",
 ) -> str:
-    marker = format_confirm_marker(head_sha, actor, delegate)
+    marker = format_confirm_marker(head_sha, actor, delegate, hf_binding=hf_binding)
     who = f"@{actor.lstrip('@')}"
     if delegate:
         who = f"{who} (on behalf of **{delegate}**)"
@@ -133,6 +134,8 @@ def process_confirm_event(
     is_maintainer_fn=None,
     list_files_fn=None,
     existing_tasks_fn=pr_overview.existing_tasks_on_base,
+    hf_token: str | None = None,
+    hf_opener=None,
     discord_webhook: str | None = None,
     discord_post_fn=discord_notify.post_thread_embed,
 ) -> int:
@@ -254,11 +257,20 @@ def process_confirm_event(
         )
         return 0
 
-    files = (
-        list_files_fn(repo, pr_number, token)
-        if list_files_fn is not None
-        else pr_overview._list_pr_files(repo, pr_number, token, api_fn=api_fn)
-    )
+    if list_files_fn is not None:
+        files = list_files_fn(repo, pr_number, token)
+    else:
+        files, files_err = pr_overview._list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+        if files_err:
+            _react(repo, comment_id, "confused", token, api_fn=api_fn)
+            post_canary_comment(
+                repo,
+                pr_number,
+                f"### Provider Confirmation Blocked\n\n{files_err}\n",
+                token,
+                api_fn=api_fn,
+            )
+            return 0
     existing = existing_tasks_fn() if existing_tasks_fn is not None else None
     task_ids, pr_kind, _ = pr_overview.classify_pr(files, existing_tasks=existing)
     roots = pr_overview.task_roots_in_files(files)
@@ -269,6 +281,76 @@ def process_confirm_event(
         task_id = task_ids[0] if task_ids else ""
     task_path = f"{roots.get(task_id, 'tasks')}/{task_id}" if task_id else ""
 
+    hf_binding = ""
+    eff_hf_token = (os.environ.get("HF_TOKEN", "") if hf_token is None else hf_token).strip()
+    pr_lists_data = any(
+        str(item.get("filename") or "") == f"{task_path}/data.json"
+        or str(item.get("previous_filename") or "") == f"{task_path}/data.json"
+        for item in (files or [])
+    )
+    if task_id and task_path and head_sha:
+        d_status, data_text, d_err = pr_overview._fetch_file_strict(
+            repo, f"{task_path}/data.json", head_sha, token, api_fn=api_fn
+        )
+        if d_status == "error" or (d_status == "missing" and pr_lists_data) or (d_status == "ok" and not (data_text or "").strip()):
+            _react(repo, comment_id, "confused", token, api_fn=api_fn)
+            reason_msg = d_err or f"`{task_path}/data.json` is missing, empty, or was removed at `{head_sha[:7]}`."
+            post_canary_comment(
+                repo,
+                pr_number,
+                f"### Provider Confirmation Blocked\n\nCould not read `{task_path}/data.json`: {reason_msg}\n",
+                token,
+                api_fn=api_fn,
+            )
+            return 0
+        if d_status == "ok" and data_text is not None:
+            try:
+                dobj = json.loads(data_text)
+            except Exception as exc:
+                _react(repo, comment_id, "confused", token, api_fn=api_fn)
+                post_canary_comment(
+                    repo,
+                    pr_number,
+                    f"### Provider Confirmation Blocked\n\nMalformed `{task_path}/data.json` ({type(exc).__name__}).\n",
+                    token,
+                    api_fn=api_fn,
+                )
+                return 0
+            if eff_hf_token:
+                ok_hf, msg_hf, hf_meta = pr_overview.verify_hf_dual_manifests(
+                    task_id, dobj, pr_body, eff_hf_token, verify_blobs=True, opener=hf_opener
+                )
+                hf_binding = str(hf_meta.get("binding") or "") if ok_hf else ""
+                if not ok_hf or not hf_binding:
+                    _react(repo, comment_id, "confused", token, api_fn=api_fn)
+                    post_canary_comment(
+                        repo,
+                        pr_number,
+                        (
+                            f"### Provider Confirmation Blocked\n\n"
+                            f"Cannot record `/confirm` on commit `{head_sha[:7]}` because Hugging Face payload "
+                            f"verification failed:\n\n- {msg_hf or 'Missing HF archive digest binding.'}\n"
+                        ),
+                        token,
+                        api_fn=api_fn,
+                    )
+                    return 0
+            else:
+                refs = pr_overview.parse_hf_references(pr_body)
+                if refs.get("mode") == "dual":
+                    _react(repo, comment_id, "confused", token, api_fn=api_fn)
+                    post_canary_comment(
+                        repo,
+                        pr_number,
+                        (
+                            f"### Provider Confirmation Blocked\n\n"
+                            f"Cannot bind dual-repo HF digests for `/confirm` because `HF_TOKEN` is not configured in workflow.\n"
+                        ),
+                        token,
+                        api_fn=api_fn,
+                    )
+                    return 0
+
     _react(repo, comment_id, "+1", token, api_fn=api_fn)
     confirm_md = render_confirm_comment(
         pr_number=pr_number,
@@ -278,6 +360,7 @@ def process_confirm_event(
         task_id=task_id,
         task_path=task_path,
         proposal_number=proposal_number,
+        hf_binding=hf_binding,
     )
     post_canary_comment(repo, pr_number, confirm_md, token, api_fn=api_fn)
     set_pr_state_label(repo, pr_number, "ready", token, api_fn=api_fn)

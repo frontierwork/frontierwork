@@ -59,8 +59,8 @@ Store all API keys, custom relay URLs, and webhooks in **Settings -> Secrets and
 | `FW_PR_API_KEY` | Repository | Optional | API key for Stage 2 PR `/review` (`codex` + `gpt-6.2-astra`; falls back to `FW_PROPOSAL_API_KEY` if unset) |
 | `FW_PR_BASE_URL` | Repository | Optional (relay) | Custom endpoint base URL for Stage 2 (falls back to `FW_PROPOSAL_BASE_URL` if unset) |
 | `DISCORD_WEBHOOK_URL` | Repository | Optional | Discord Forum (or Text) channel webhook URL for FrontierWork Bot proposal, provider sign-off, `/confirm`, and `/land` cards |
-| `HF_TOKEN` | Repository | Optional | Optional read-only HF token (only needed if `frontierwork/frontierwork-data` is gated/private) |
-| `HF_WRITE_TOKEN` | Environment `production-land` | For `/land` with `data.json` | Hugging Face write token scoped to `frontierwork/frontierwork-data` (isolated inside GitHub Environment `production-land`; never exposed to forks or normal PR checks) |
+| `HF_TOKEN` | Repository | Recommended | Read-only HF token authorized for both `frontierwork/frontierwork-data` (Auto Gated) and `frontierwork/frontierwork-reference` (Manual Gated) |
+| `HF_WRITE_TOKEN` | Environment `production-land` | For `/land` with `data.json` | Hugging Face write token scoped to both `frontierwork/frontierwork-data` and `frontierwork/frontierwork-reference` (isolated inside GitHub Environment `production-land`; never exposed to forks or normal PR checks) |
 | `LAND_BOT_TOKEN` | Environment `production-land` | Recommended for `/land` | Fine-grained PAT (`Contents: Read and write`, `Pull requests: Read and write`, `Issues: Read and write`, `Actions: Read-only`, `Commit statuses: Read-only`) or GitHub App token used by `.github/workflows/pr-land.yml` so pushing `[metadata].release = "admitted"` triggers `check`, `Proposal Gate`, and `Land Gate` (GitHub Actions suppresses workflows triggered by default `GITHUB_TOKEN` pushes; check runs are read via native `GITHUB_TOKEN` through `GH_CHECKS_TOKEN`) |
 
 To configure the `production-land` environment:

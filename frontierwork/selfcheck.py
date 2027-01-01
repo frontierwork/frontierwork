@@ -35,6 +35,7 @@ DOCUMENTS = (
     "doc/positioning.md",
     "doc/admission-sheet.md",
     "doc/contribution-guide.md",
+    "doc/data-storage-spec.md",
     "doc/ale-trajectory-analysis.md",
     "images/README.md",
     "rubrics/task-proposal.md",
@@ -311,7 +312,32 @@ def check_tests(report, root: Path) -> None:
         report.add("repo-tests", root / "tests", (done.stderr or done.stdout).strip()[-1500:])
 
 
+def _check_git_tracked_data(report, root: Path) -> None:
+    if not (root / ".git").exists():
+        return
+    done = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "tasks", "lite"],
+        capture_output=True,
+    )
+    if done.returncode != 0:
+        report.add("data-ignore", root, "git ls-files failed while verifying tracked payloads")
+        return
+    for raw in done.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8", "replace")
+        pieces = rel.split("/")
+        if len(pieces) < 4 or pieces[0] not in ("tasks", "lite"):
+            continue
+        sub = "/".join(pieces[2:])
+        if sub.startswith(("environment/workspace/", "solution/files/", "tests/data/")):
+            report.add("data-ignore", root / rel, "externalized payload must not be tracked in Git")
+        elif len(pieces) >= 5 and pieces[2] == "controls" and pieces[4] == "files":
+            report.add("data-ignore", root / rel, "externalized control payload must not be tracked in Git")
+
+
 def check(report, root: Path, commands) -> None:
+    _check_git_tracked_data(report, root)
     for run in (check_comments, check_stdlib, check_documents, check_entries, check_ignored, check_pointer,
                 check_unique_task_ids, check_packages, agents.check, check_ci, check_rubrics, credits.check, check_secrets):
         run(report, root)

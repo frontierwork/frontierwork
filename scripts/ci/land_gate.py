@@ -5,6 +5,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
 import tomllib
@@ -131,11 +132,32 @@ def _verify_hf_main_tree_fallback(
     for entry in entries:
         if not isinstance(entry, dict) or str(entry.get("type") or "") != "file":
             continue
-        raw_size = entry.get("size", 1)
+        raw_size = entry.get("size")
         if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size <= 0:
             continue
         present.add(str(entry.get("path") or ""))
     missing = [rel for rel in required_paths if rel not in present]
+    admit_path = f"{task_id}/admit.tar.zst"
+    if missing == [admit_path] and hf_repo == pr_overview.DEFAULT_HF_REPO:
+        ref_url = f"{pr_overview.HF_ENDPOINT}/api/datasets/{pr_overview.DEFAULT_HF_ADMIT_REPO}/tree/main/{urllib.parse.quote(task_id, safe='')}"
+        try:
+            with open_fn(urllib.request.Request(ref_url, headers=headers, method="GET"), timeout=20) as ref_resp:
+                if getattr(ref_resp, "status", 200) == 200:
+                    ref_entries = json.loads(ref_resp.read().decode("utf-8", errors="replace"))
+                    if isinstance(ref_entries, list):
+                        ref_present = {
+                            str(e.get("path") or "")
+                            for e in ref_entries
+                            if isinstance(e, dict)
+                            and str(e.get("type") or "") == "file"
+                            and isinstance(e.get("size"), int)
+                            and not isinstance(e.get("size"), bool)
+                            and e["size"] > 0
+                        }
+                        if admit_path in ref_present and f"{task_id}/manifest.json" in ref_present:
+                            missing = []
+        except Exception:
+            pass
     if missing:
         missing_str = ", ".join(f"`{m}`" for m in missing)
         return False, f"❌ Missing required files on `{hf_repo}` `main`: {missing_str}"
@@ -166,14 +188,24 @@ def _verify_hf_main(
             probe_state["http_error"] = exc.code
             raise
 
-    ok, msg, _ = pr_overview.verify_hf_manifest(
-        task_id,
-        data_json,
-        hf_repo,
-        "main",
-        hf_token,
-        opener=_probing_open,
-    )
+    if hf_repo == pr_overview.DEFAULT_HF_REPO:
+        ok, msg, _ = pr_overview.verify_hf_dual_manifests(
+            task_id,
+            data_json,
+            "",
+            hf_token,
+            force_main=True,
+            opener=_probing_open,
+        )
+    else:
+        ok, msg, _ = pr_overview.verify_hf_manifest(
+            task_id,
+            data_json,
+            hf_repo,
+            "main",
+            hf_token,
+            opener=_probing_open,
+        )
     if ok:
         return True, msg
     if is_fork and not hf_token and probe_state["http_error"] in (401, 403):
@@ -190,6 +222,7 @@ def _check_task_land_ready(
     *,
     task_root: str = "tasks",
     is_fork: bool = False,
+    require_data: bool = False,
     api_fn=None,
     hf_opener=None,
 ) -> dict:
@@ -228,9 +261,14 @@ def _check_task_land_ready(
         repo, f"{task_path}/data.json", head_sha, gh_token, api_fn=call
     )
     if d_status == "missing":
-        has_data = False
-        hf_ok = True
-        hf_msg = "— No `data.json` (not required)"
+        if require_data:
+            has_data = True
+            hf_ok = False
+            hf_msg = f"❌ `{task_path}/data.json` was removed; formal tasks cannot drop externalized data manifest"
+        else:
+            has_data = False
+            hf_ok = True
+            hf_msg = "— No `data.json` (not required)"
     elif d_status == "error" or data_text is None:
         has_data = True
         hf_ok = False
@@ -303,7 +341,26 @@ def run_gate(
         for tid in task_ids
         if tid in existing_roots and roots.get(tid) and roots[tid] != existing_roots[tid]
     ]
-    if pr_kind != "new task" and not moved_tids:
+    data_re = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/data\.json$")
+    data_changed_tids_set: set[str] = set()
+    present_data_tids: set[str] = set()
+    removed_data_candidates: set[str] = set()
+    for item in files:
+        fn = str(item.get("filename") or "")
+        prev_fn = str(item.get("previous_filename") or "")
+        st = str(item.get("status") or "")
+        if (m := data_re.match(fn)) and m.group(2) in existing_roots:
+            data_changed_tids_set.add(m.group(2))
+            if st == "removed":
+                removed_data_candidates.add(m.group(2))
+            else:
+                present_data_tids.add(m.group(2))
+        if (mp := data_re.match(prev_fn)) and prev_fn != fn and mp.group(2) in existing_roots:
+            data_changed_tids_set.add(mp.group(2))
+            removed_data_candidates.add(mp.group(2))
+    removed_data_tids = removed_data_candidates - present_data_tids
+    data_changed_tids = sorted(data_changed_tids_set)
+    if pr_kind != "new task" and not moved_tids and not data_changed_tids:
         return {
             "ok": True,
             "pr_kind": pr_kind,
@@ -321,7 +378,10 @@ def run_gate(
             "results": [],
             "error": "Missing `head_sha` on pull request",
         }
-    target_tids = _new_task_ids(files, task_ids, existing) if pr_kind == "new task" else moved_tids
+    if pr_kind == "new task":
+        target_tids = _new_task_ids(files, task_ids, existing)
+    else:
+        target_tids = sorted(set(moved_tids) | set(data_changed_tids))
     results = [
         _check_task_land_ready(
             repo,
@@ -331,6 +391,7 @@ def run_gate(
             hf_token,
             task_root=roots.get(tid, "tasks"),
             is_fork=is_fork,
+            require_data=(tid in removed_data_tids),
             api_fn=call,
             hf_opener=hf_opener,
         )
@@ -359,6 +420,8 @@ def classify_land_gate_outcome(res: dict, *, is_draft: bool, strict: bool = Fals
         return "failure", True, "Land gate failed during /land"
     if is_draft:
         return "action_required", False, "Locked until /land (draft PR)"
+    if res.get("pr_kind") == "task fix":
+        return "action_required", False, "Locked until /land updates HF main (task fix modifying data.json)"
     entered_landing = any(
         str(item.get("release_value") or "") in ("admitted", "lite")
         for item in results
@@ -414,7 +477,8 @@ def render_summary(res: dict, *, conclusion: str = "", is_draft: bool | None = N
             "",
             "Raw **Merge** is intentionally locked for `new task` PRs until reviewer `APPROVE` -> provider `/confirm` -> "
             "Maintainer `/land` (Core `tasks/`, `release = \"admitted\"`) or `/land --lite` (Lite `lite/`, `release = \"lite\"`, 0 pts) "
-            "merges external data onto `frontierwork/frontierwork-data` `main` and updates release metadata.",
+            "merges runtime data onto `frontierwork/frontierwork-data` `main` and reference/admit data onto "
+            "`frontierwork/frontierwork-reference` `main`, then updates release metadata.",
         ])
     if run_url:
         lines.extend(["", f"<sub>[Workflow run]({run_url})</sub>"])
