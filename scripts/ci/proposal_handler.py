@@ -27,6 +27,7 @@ from common import (
     upsert_sticky_comment,
 )
 import discord_notify
+import gdrive_intake
 import pr_overview
 import proposal_gate
 import reviewer_assign
@@ -272,8 +273,33 @@ def _handle_approve(repo: str, issue: dict, tokens: list[str], actor: str, token
     _refresh_linked_prs_proposal_gate(repo, issue_number, token, run_url=run_url)
 
     proposer = extract_proposer_handle(body)
-    comment_body = ensure_canary(
-        rubric_review.render_approval_comment(track, issue_number, repo, assignee, proposer=proposer)
+    intake_res = gdrive_intake.provision_intake_folder(
+        issue_number=issue_number,
+        title=title,
+        body=body,
+        track=track,
+        issue_url=url,
+    )
+    if intake_res.get("status") == "error":
+        print(f"GDrive intake provision failed for #{issue_number}: {intake_res.get('error')}", file=sys.stderr)
+    intake_note = gdrive_intake.render_intake_approval_note(intake_res)
+    author_email = gdrive_intake.extract_author_info(body).get("author_email", "")
+    comment_body = scrub_secrets(
+        ensure_canary(
+            rubric_review.render_approval_comment(
+                track,
+                issue_number,
+                repo,
+                assignee,
+                proposer=proposer,
+                intake_note=intake_note,
+            )
+        ),
+        [
+            os.environ.get("GDRIVE_BRIDGE_URL", ""),
+            os.environ.get("GDRIVE_BRIDGE_SECRET", ""),
+            author_email,
+        ],
     )
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
 
@@ -318,6 +344,9 @@ def _handle_decline(repo: str, issue: dict, tokens: list[str], actor: str, token
     _refresh_linked_prs_proposal_gate(repo, issue_number, token, run_url=run_url)
 
     proposer = extract_proposer_handle(body)
+    revoke_res = gdrive_intake.revoke_intake_folder(issue_number, reason=reason or f"declined by @{actor}")
+    if revoke_res.get("status") == "error":
+        print(f"GDrive intake revoke failed for #{issue_number}: {revoke_res.get('error')}", file=sys.stderr)
     comment_body = ensure_canary(rubric_review.render_decline_comment(reason, proposer=proposer))
     gh_api(f"repos/{repo}/issues/{issue_number}/comments", token, method="POST", body={"body": comment_body})
     gh_api(f"repos/{repo}/issues/{issue_number}", token, method="PATCH", body={"state": "closed"})

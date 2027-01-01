@@ -41,6 +41,7 @@ from common import (
     strip_markdown_quotes,
 )
 import discord_notify
+import gdrive_intake
 import pr_overview
 
 HF_API_ENDPOINT = "https://huggingface.co"
@@ -1763,6 +1764,8 @@ def execute_land(
         hf_write_token,
         discord_webhook or "",
         os.environ.get("DISCORD_WEBHOOK_URL", ""),
+        os.environ.get("GDRIVE_BRIDGE_URL", ""),
+        os.environ.get("GDRIVE_BRIDGE_SECRET", ""),
     ]
 
     def _post_err(title: str, detail: str) -> None:
@@ -2152,30 +2155,34 @@ def execute_land(
         pass
 
     proposal = plan.get("proposal")
-    if (
-        pr_kind == "new task"
-        and isinstance(proposal, dict)
-        and proposal.get("number")
-        and str(proposal.get("state") or "open").lower() != "closed"
-    ):
+    if pr_kind == "new task" and isinstance(proposal, dict) and proposal.get("number"):
         prop_num = int(proposal["number"])
-        try:
-            close_code, _ = api_fn(
-                f"repos/{repo}/issues/{prop_num}",
-                eff_checks_token,
-                method="PATCH",
-                body={"state": "closed", "state_reason": "completed"},
-            )
-            if 200 <= close_code < 300:
-                task_ref = f"`{target_root}/{task_id}/`" if task_id else f"PR #{pr_number}"
-                post_canary_comment(
-                    repo,
-                    prop_num,
-                    f"Landed into {task_ref} (`release = \"{target_release}\"`) via PR #{pr_number} (`{merged_sha[:12]}`). Closing this proposal issue.\n",
+        if str(proposal.get("state") or "open").lower() != "closed":
+            try:
+                close_code, _ = api_fn(
+                    f"repos/{repo}/issues/{prop_num}",
                     eff_checks_token,
-                    api_fn=api_fn,
+                    method="PATCH",
+                    body={"state": "closed", "state_reason": "completed"},
                 )
-                completed_steps.append(f"Closed linked Proposal Issue #{prop_num}.")
+                if 200 <= close_code < 300:
+                    task_ref = f"`{target_root}/{task_id}/`" if task_id else f"PR #{pr_number}"
+                    post_canary_comment(
+                        repo,
+                        prop_num,
+                        f"Landed into {task_ref} (`release = \"{target_release}\"`) via PR #{pr_number} (`{merged_sha[:12]}`). Closing this proposal issue.\n",
+                        eff_checks_token,
+                        api_fn=api_fn,
+                    )
+                    completed_steps.append(f"Closed linked Proposal Issue #{prop_num}.")
+            except Exception:
+                pass
+        try:
+            revoke_res = gdrive_intake.revoke_intake_folder(prop_num, reason=f"landed via PR #{pr_number}")
+            if revoke_res.get("ok") and revoke_res.get("status") == "revoked":
+                completed_steps.append(
+                    f"Revoked external Google Drive intake access on `{revoke_res.get('folder_name') or f'issue-{prop_num}'}`."
+                )
         except Exception:
             pass
 

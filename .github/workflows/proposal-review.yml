@@ -66,4 +66,6 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GDRIVE_BRIDGE_URL: ${{ secrets.GDRIVE_BRIDGE_URL }}
+          GDRIVE_BRIDGE_SECRET: ${{ secrets.GDRIVE_BRIDGE_SECRET }}
         run: python3 -B scripts/ci/proposal_handler.py
