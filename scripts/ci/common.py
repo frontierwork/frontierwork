@@ -27,7 +27,7 @@ DISCORD_MARKER_RE = re.compile(r"<!--\s*frontierwork-discord:msg=([^:\s>]*):thre
 SIGNOFF_MARKER = "<!-- frontierwork-provider-signoff -->"
 SIGNOFF_AUDIT_RE = re.compile(r"<!--\s*frontierwork-provider-signoff:sha=([0-9a-f]{7,40}):reviewer=([^:\s>]+)\s*-->")
 CONFIRM_MARKER_RE = re.compile(
-    r"<!--\s*frontierwork-provider-confirm:sha=([0-9a-f]{7,40}):by=([^:\s>]+):delegate=([^\r\n>]*?)\s*-->"
+    r"<!--\s*frontierwork-provider-confirm:sha=([0-9a-f]{7,40}):by=([^:\s>]+):delegate=([^:\r\n>]*?)(?::hf=([^:\s>]+))?\s*-->"
 )
 REQUIRED_CHECKS = (
     ("check", ("check",)),
@@ -241,10 +241,12 @@ def sanitize_marker_value(raw: str, max_len: int = 80) -> str:
     return cleaned[:max_len].strip()
 
 
-def format_confirm_marker(head_sha: str, actor: str, delegate: str = "") -> str:
+def format_confirm_marker(head_sha: str, actor: str, delegate: str = "", hf_binding: str = "") -> str:
     clean_actor = sanitize_marker_value(actor, 64)
     clean_delegate = sanitize_marker_value(delegate, 80)
-    return f"<!-- frontierwork-provider-confirm:sha={head_sha}:by={clean_actor}:delegate={clean_delegate} -->"
+    clean_hf = sanitize_marker_value(hf_binding, 80)
+    suffix = f":hf={clean_hf}" if clean_hf else ""
+    return f"<!-- frontierwork-provider-confirm:sha={head_sha}:by={clean_actor}:delegate={clean_delegate}{suffix} -->"
 
 
 def format_signoff_marker(head_sha: str, reviewer: str) -> str:
@@ -493,6 +495,7 @@ def find_provider_confirmation(
                     "sha": match.group(1),
                     "by": match.group(2),
                     "delegate": match.group(3).strip(),
+                    "hf_binding": (match.group(4) or "").strip(),
                     "comment_id": item.get("id"),
                     "comment_url": str(item.get("html_url") or ""),
                     "posted_by": poster,

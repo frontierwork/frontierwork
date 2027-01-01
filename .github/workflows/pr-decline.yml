@@ -82,6 +82,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HF_WRITE_TOKEN: ${{ secrets.HF_WRITE_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GDRIVE_BRIDGE_URL: ${{ secrets.GDRIVE_BRIDGE_URL }}
+          GDRIVE_BRIDGE_SECRET: ${{ secrets.GDRIVE_BRIDGE_SECRET }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           KEEP_PROPOSAL: ${{ needs.gate.outputs.keep_proposal }}
           DECLINE_REASON: ${{ needs.gate.outputs.reason }}

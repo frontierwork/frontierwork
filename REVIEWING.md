@@ -14,7 +14,7 @@ Review slash commands (`/review`, `/approve`, `/decline`, `/assign`, `/unassign`
 | **Domain & Technical Reviewers** | `@frontierwork/reviewers` (`Write` on `frontierwork/frontierwork`) | Run `/review`, `/approve`, `/decline` on Proposal Issues; run `/review` and delegated `/confirm --by <provider_name>` on Task PRs; submit formal GitHub reviews (auto-updating `waiting on author`, `waiting on provider`, or `ready` labels). Branch protection on `main` prevents direct pushes or unapproved merges. |
 | **Task Providers / Contributors** | PR author or linked Proposal author (`Triage` / `Read` / public GitHub user) | Give feedback via standard Issue/PR comments and run `/confirm` on their own reviewer-approved PR to record final desensitization/license sign-off and move the PR from `waiting on provider` to `ready`. |
 
-> **Scaling the reviewer pool:** `Paired Engineer`, `Reviewer`, and `Senior Reviewer` roles are invited or promoted by maintainers based on domain capability, trustworthiness, and sustained contribution—never automatically granted by credits, and submitting a task does not confer review permissions. To onboard an invited reviewer, add their GitHub account to `@frontierwork/reviewers` (`Write` access) and record `reviewer` / `senior_reviewer` in `contributors.toml`, while keeping branch protection / rulesets enabled on `main` (require PR + green `check`, `proposal-gate`, `land-gate` + maintainer approval). No workflow edits or secrets sharing are needed.
+> **Scaling the reviewer pool:** `Paired Engineer`, `Reviewer`, and `Senior Reviewer` roles are invited or promoted by maintainers based on domain capability, trustworthiness, and sustained contribution—never automatically granted by credits, and submitting a task does not confer review permissions. To onboard an invited reviewer, add their GitHub account to `@frontierwork/reviewers` (`Write` access), approve their Manual Gated request on `frontierwork/frontierwork-reference` (see [doc/reference-access.md](doc/reference-access.md)), and record `reviewer` / `senior_reviewer` in `contributors.toml`, while keeping branch protection / rulesets enabled on `main` (require PR + green `check`, `proposal-gate`, `land-gate` + maintainer approval). No workflow edits or secrets sharing are needed.
 
 ## 2. Stage 1: Reviewing Task Proposals (`task-proposal` Issues)
 
@@ -55,7 +55,7 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
 1. **Read the `Task PR Overview` sticky comment** (`task-pr-overview.yml`):
    - Confirm `task.toml` metadata (`field`, `difficulty`, `interface`, `release = "candidate"`).
    - Confirm the linked Proposal `#N` exists and carries `proposal:accepted`.
-   - When `data.json` is present, confirm remote Hugging Face `manifest.json` SHA-256 parity on `frontierwork/frontierwork-data` (PR `refs/pr/<N>` or contributor staging repo).
+   - When `data.json` is present, confirm remote Hugging Face `manifest.json` SHA-256 parity across both tiers: `frontierwork/frontierwork-data` (`runtime`, `refs/pr/<N>`) and `frontierwork/frontierwork-reference` (`admit`, `refs/pr/<M>` or contributor private staging repo).
 2. **Confirm required CI checks are green (`check.yml` & `proposal-gate.yml`)**:
    - `check` verifies all 79+ static rules (`frontierwork check`), schema validation, secret scanning, and unit tests.
    - `proposal-gate` enforces that every `new task` PR (regardless of author role) declares an approved `proposal:accepted` Proposal Issue on an explicit `Proposal:` / `Proposal issue:` line; `tooling/ci` and `task fix` PRs pass without a proposal.
@@ -72,13 +72,16 @@ Every Task PR must reference an approved Proposal (`Proposal: #<number>`) and pa
    - Open `controls/` and `admission.json`: confirm the alternative control uses a genuinely different route (not a copy of `solution/`), `nop` fails, and every negative control fails the exact constraints declared.
    - Check `environment/` and any new package under `images/linux/packages/`: pinned versions/digests, no leaked solutions/tests/PII, and clean runtime isolation (`skills/review-task/SKILL.md` steps 5–6).
 5. **Run server-side dynamic verification (before final sign-off)**:
-   - On a Linux/Docker review machine, fetch the PR branch, restore candidate data from the paired HF PR, and independently replay admission and checks:
+   - On a Linux/Docker review machine, fetch the PR branch, restore both runtime and reference candidate bundles, and independently replay admission and checks:
 
    ```bash
    git fetch origin pull/<PR>/head:pr-<PR> && git checkout pr-<PR>
-   HF_TOKEN=... python3 -m frontierwork restore tasks/<task-id> --rev refs/pr/<N>
-   python3 -m frontierwork admit --docker tasks/<task-id>
-   python3 -m frontierwork check
+   # Dual official HF PRs:
+   HF_TOKEN=... python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-rev refs/pr/<M>
+   # Or external contributor runtime PR + private admit staging repo:
+   HF_TOKEN=... python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-repo <handle>/fw-<task-id> --admit-rev main
+   python3 -B -m frontierwork admit --docker tasks/<task-id>
+   python3 -B -m frontierwork check
    ```
 
    - For borderline or high-complexity tasks, run frontier agent trials (`python3 -m frontierwork run ...`) and analyze trajectories with [`rubrics/trial-analysis.toml`](rubrics/trial-analysis.toml), run controlled counterfactual & next-gen saturation probes via `scripts/hint_stress_test.py` (with `rubrics/hint-trial.j2` and optional [`rubrics/task-hint-template.md`](rubrics/task-hint-template.md)), or run skill-enhanced adversarial QA probes via `scripts/cheat_trial.sh` (`--mode sniper` default or `--mode multi`) with [`skills/cheat-audit/SKILL.md`](skills/cheat-audit/SKILL.md), [`rubrics/cheat-trial.md`](rubrics/cheat-trial.md), [`rubrics/cheat-analysis.toml`](rubrics/cheat-analysis.toml), and Layer-2 white-box reference mutation checks via `scripts/whitebox_mutate.py`.
@@ -95,7 +98,7 @@ Before a `new task` PR can land, the task provider confirms the final commit (`h
 
 - **Track A (GitHub)**: PR author or linked Proposal author comments `/confirm` on its own line on the PR once formal review is `APPROVED` and both `check` and `Proposal Gate` are green on the current `head_sha`.
 - **Track B (Discord -> GitHub)**: Domain expert confirms in the linked Discord Forum thread, and a collaborator (`write`/`maintain`/`admin`) records it on the PR with `/confirm --by <provider_name>`.
-- `pr-confirm.yml` stamps an audit marker bound to the exact `head_sha`, switches the state label from `waiting on provider` to **`ready`**, and updates the linked Discord Forum thread.
+- `pr-confirm.yml` stamps an audit marker bound to the exact triple (`head_sha` + runtime archive SHA + admit archive SHA), switches the state label from `waiting on provider` to **`ready`**, and updates the linked Discord Forum thread. Any subsequent push or HF PR update invalidates the marker until re-confirmed.
 
 ## 4. Label Reference
 
@@ -118,10 +121,10 @@ Before a `new task` PR can land, the task provider confirms the final commit (`h
 
 `/land` (`.github/workflows/pr-land.yml`) is the single paved path for landing approved PRs—do **not** click GitHub's raw **Merge** button on `new task` PRs carrying `data.json`.
 
-1. Confirm independent server replay (`admit --docker` + `check`) passed (and if data came from an external staging HF dataset rather than an official `refs/pr/<N>`, mirror it first via `skills/sync-data/sync.py mirror`).
-2. Optionally comment `/land --dry-run` (or `/land --lite --dry-run`) for a read-only preflight report, then comment `/land` for flagship Core (`tasks/`, `release = "admitted"`) or `/land --lite` for a verified-but-too-easy task routed to `lite/` (`release = "lite"`, 0 credit points, Acknowledgements only — see `lite/README.md`). You can also dispatch `.github/workflows/pr-land.yml`. The workflow enforces all preflights and executes the atomic HF merge, `publish-meta --direct`, release/directory update, CI wait, squash-merge, and Discord update (see [TASK_REVIEW_AUTOMATION.md](TASK_REVIEW_AUTOMATION.md) for the full runbook).
+1. Confirm independent server replay (`admit --docker` + `check`) passed (and if the `admit` archive came from an external private staging HF dataset rather than an official `frontierwork-reference` PR, mirror it first before `/confirm` via `skills/sync-data/sync.py mirror tasks/<task-id> --from <handle>/fw-<task-id> --tier admit --direct`).
+2. Optionally comment `/land --dry-run` (or `/land --lite --dry-run`) for a read-only preflight report, then comment `/land` for flagship Core (`tasks/`, `release = "admitted"`) or `/land --lite` for a verified-but-too-easy task routed to `lite/` (`release = "lite"`, 0 credit points, Acknowledgements only — see `lite/README.md`). You can also dispatch `.github/workflows/pr-land.yml`. The workflow enforces all preflights and executes atomic dual-repo HF merges (`frontierwork-data` + `frontierwork-reference`), `publish-meta --tier runtime/admit --direct`, release/directory update, CI wait, squash-merge, and Discord update (see [TASK_REVIEW_AUTOMATION.md](TASK_REVIEW_AUTOMATION.md) for the full runbook).
 3. **Fork push fallback**: If a fork PR disabled **Allow edits by maintainers**, `/land` (or `/land --lite`) pauses safely after HF Steps 1–3 and posts the 3-line fallback commands for the author to update the PR branch and push; re-running `/land` (or `/land --lite`) after green CI finishes the merge idempotently.
-4. **Rejecting a Task PR (`/decline`)**: If a `new task` PR is ultimately rejected (for example, after empirical evaluation shows it does not clear the difficulty bar), run `/decline <reason>` on the PR instead of clicking GitHub's raw **Close** button. `.github/workflows/pr-decline.yml` atomically closes the PR, strips stale state labels, closes the linked `task-proposal` Issue (`proposal:closed`, `not_planned`), closes the paired `frontierwork/frontierwork-data` HF PR (`refs/pr/<N>`), and updates Discord. Pass `/decline --keep-proposal <reason>` when closing only a broken PR while keeping the approved Proposal Issue open for a clean resubmission.
+4. **Rejecting a Task PR (`/decline`)**: If a `new task` PR is ultimately rejected (for example, after empirical evaluation shows it does not clear the difficulty bar), run `/decline <reason>` on the PR instead of clicking GitHub's raw **Close** button. `.github/workflows/pr-decline.yml` atomically closes the PR, strips stale state labels, closes the linked `task-proposal` Issue (`proposal:closed`, `not_planned`), closes paired HF PRs on `frontierwork/frontierwork-data` and `frontierwork/frontierwork-reference`, and updates Discord. Pass `/decline --keep-proposal <reason>` when closing only a broken PR while keeping the approved Proposal Issue open for a clean resubmission.
 
 ## 6. Security, Leaks & Private Escalation
 

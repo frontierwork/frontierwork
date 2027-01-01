@@ -21,8 +21,9 @@ steps below.
 ## Workflow
 
 1. **Run the machine checks yourself.** Do not rely on the author's output.
-   When the task has `data.json`, restore its candidate payload from the paired
-   Hugging Face PR first (`python3 -m frontierwork restore tasks/<task-id> --rev refs/pr/<N>`).
+   When the task has `data.json`, restore both candidate tiers first:
+   `python3 -B -m frontierwork restore tasks/<task-id> --rev refs/pr/<N> --admit-rev refs/pr/<M>`
+   (or `--rev refs/pr/<N> --admit-repo <handle>/fw-<task-id> --admit-rev main` for external staging handoffs).
 
    ```bash
    python3 -m frontierwork check

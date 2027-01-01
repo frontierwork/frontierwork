@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,9 @@ from common import (
 OVERVIEW_MARKER = "<!-- frontierwork-pr-overview -->"
 HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_HF_REPO = "frontierwork/frontierwork-data"
+DEFAULT_HF_ADMIT_REPO = "frontierwork/frontierwork-reference"
+RUNTIME_PARTS = frozenset({"environment/workspace", "tests/data"})
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 TASK_ROOTS = ("tasks", "lite")
 TASK_PATH_RE = re.compile(r"^(tasks|lite)/([a-z0-9][a-z0-9-]*)/")
 SIBLING_READMIT_FILES = frozenset({"environment/Dockerfile", "admission.json"})
@@ -48,34 +52,48 @@ HF_DISCUSSION_URL_RE = re.compile(r"https://huggingface\.co/datasets/([A-Za-z0-9
 HF_REPO_RE = re.compile(r"(?:--repo\s+|dataset[^:\n]*:\s*`?|https://huggingface\.co/datasets/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 
 
-def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> str | None:
+def _fetch_file_strict(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> tuple[str, str | None, str]:
     call = api_fn or gh_api
     encoded = urllib.parse.quote(path, safe="/")
     code, data = call(f"repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(ref)}", token)
+    if code == 404:
+        return "missing", None, ""
     if code != 200 or not isinstance(data, dict):
-        return None
+        return "error", None, f"GitHub API HTTP {code} fetching `{path}` at `{ref[:7]}`"
     content = data.get("content")
     if not isinstance(content, str):
-        return None
+        return "error", None, f"Missing base64 content for `{path}` at `{ref[:7]}`"
     try:
-        return base64.b64decode(content).decode("utf-8", errors="replace")
-    except Exception:
-        return None
+        return "ok", base64.b64decode(content).decode("utf-8", errors="replace"), ""
+    except Exception as exc:
+        return "error", None, f"Failed to decode `{path}` ({type(exc).__name__})"
 
 
-def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
+def _fetch_file(repo: str, path: str, ref: str, token: str, *, api_fn=None) -> str | None:
+    status, text, _ = _fetch_file_strict(repo, path, ref, token, api_fn=api_fn)
+    return text if status == "ok" else None
+
+
+def _list_pr_files_strict(repo: str, pr_number: int, token: str, *, api_fn=None) -> tuple[list[dict], str]:
     call = api_fn or gh_api
     found: list[dict] = []
     page = 1
     while page <= 10:
         code, items = call(f"repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
-        if code != 200 or not isinstance(items, list) or not items:
+        if code != 200 or not isinstance(items, list):
+            return [], f"GitHub API HTTP {code} listing files for PR #{pr_number}"
+        if not items:
             break
         found.extend(x for x in items if isinstance(x, dict))
         if len(items) < 100:
             break
         page += 1
-    return found
+    return found, ""
+
+
+def _list_pr_files(repo: str, pr_number: int, token: str, *, api_fn=None) -> list[dict]:
+    files, _ = _list_pr_files_strict(repo, pr_number, token, api_fn=api_fn)
+    return files
 
 
 def parse_task_path(filename: str) -> tuple[str, str, str] | None:
@@ -310,6 +328,92 @@ def parse_hf_reference(pr_body: str) -> tuple[str, str, int | None]:
     return hf_repo, hf_rev, pr_num
 
 
+EXPLICIT_REPO_PR_RE = re.compile(
+    r"(frontierwork/frontierwork-(?:data|reference))(?:(?!frontierwork/frontierwork-)[^\n]){0,140}?(?:refs/pr/|/discussions/)(\d+)\b"
+)
+
+def _strip_comments_and_blocks(text: str) -> str:
+    return HTML_COMMENT_RE.sub("", strip_markdown_blocks(text or ""))
+
+
+def parse_hf_references(pr_body: str) -> dict:
+    cleaned = _strip_comments_and_blocks(pr_body or "")
+    rt_nums: list[int] = []
+    ad_nums: list[int] = []
+    for match in EXPLICIT_REPO_PR_RE.finditer(cleaned):
+        repo_name = match.group(1)
+        num = int(match.group(2))
+        if repo_name == DEFAULT_HF_REPO and num not in rt_nums:
+            rt_nums.append(num)
+        elif repo_name == DEFAULT_HF_ADMIT_REPO and num not in ad_nums:
+            ad_nums.append(num)
+    if len(rt_nums) > 1 or len(ad_nums) > 1:
+        return {
+            "mode": "error",
+            "error": f"Conflicting duplicate HF PR references in PR body (runtime={rt_nums}, reference={ad_nums})",
+            "runtime": {"repo": DEFAULT_HF_REPO, "rev": "main", "pr_num": None},
+            "admit": None,
+        }
+    rt_ref = {"repo": DEFAULT_HF_REPO, "rev": f"refs/pr/{rt_nums[0]}", "pr_num": rt_nums[0]} if rt_nums else None
+    ad_ref = {"repo": DEFAULT_HF_ADMIT_REPO, "rev": f"refs/pr/{ad_nums[0]}", "pr_num": ad_nums[0]} if ad_nums else None
+    if ad_ref is not None:
+        return {
+            "mode": "dual",
+            "runtime": rt_ref or {"repo": DEFAULT_HF_REPO, "rev": "main", "pr_num": None},
+            "admit": ad_ref,
+        }
+    if rt_ref is not None:
+        return {
+            "mode": "single",
+            "runtime": rt_ref,
+            "admit": None,
+        }
+    hf_repo, hf_rev, pr_num = parse_hf_reference(cleaned)
+    return {
+        "mode": "single",
+        "runtime": {"repo": hf_repo, "rev": hf_rev, "pr_num": pr_num},
+        "admit": None,
+    }
+
+
+def required_tiers(data_json: dict) -> tuple[bool, bool]:
+    parts = data_json.get("parts") if isinstance(data_json, dict) else None
+    if not isinstance(parts, dict):
+        return False, False
+    has_rt = any(rel in RUNTIME_PARTS for rel in parts)
+    has_ad = any(rel not in RUNTIME_PARTS for rel in parts)
+    return has_rt, has_ad
+
+
+def hf_binding_digest(
+    runtime_remote: dict | None,
+    admit_remote: dict | None = None,
+    *,
+    runtime_repo: str = DEFAULT_HF_REPO,
+    admit_repo: str = DEFAULT_HF_ADMIT_REPO,
+) -> str:
+    rt_sha = ""
+    ad_sha = ""
+    if isinstance(runtime_remote, dict):
+        arcs = runtime_remote.get("archives") or {}
+        rt_sha = str(((arcs.get("runtime.tar.zst") or {}).get("sha256")) or "")
+        if admit_remote is None:
+            ad_sha = str(((arcs.get("admit.tar.zst") or {}).get("sha256")) or "")
+    if isinstance(admit_remote, dict):
+        arcs = admit_remote.get("archives") or {}
+        ad_sha = str(((arcs.get("admit.tar.zst") or {}).get("sha256")) or "")
+    if not rt_sha and not ad_sha:
+        return ""
+    payload = {
+        "runtime_repo": runtime_repo if rt_sha else "",
+        "runtime_sha256": rt_sha,
+        "admit_repo": (admit_repo if admit_remote is not None else runtime_repo) if ad_sha else "",
+        "admit_sha256": ad_sha,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
 def hf_browse_url(hf_repo: str, hf_rev: str, task_id: str) -> str:
     encoded_rev = urllib.parse.quote(hf_rev, safe="")
     return f"{HF_ENDPOINT}/datasets/{hf_repo}/tree/{encoded_rev}/{task_id}"
@@ -321,6 +425,112 @@ def hf_pr_discussion_url(hf_repo: str, pr_num: int | None) -> str:
     return f"{HF_ENDPOINT}/datasets/{hf_repo}/discussions/{pr_num}"
 
 
+def _validate_manifest_archives(remote: dict, expected_parts: dict, *, tier: str) -> str:
+    if remote.get("format") != 1:
+        return f"unsupported manifest format `{remote.get('format')}`"
+    archives = remote.get("archives")
+    if not isinstance(archives, dict) or not archives:
+        return "missing non-empty `archives` object"
+    rt_expected = sorted(rel for rel in expected_parts if rel in RUNTIME_PARTS)
+    ad_expected = sorted(rel for rel in expected_parts if rel not in RUNTIME_PARTS)
+    required_arcs: list[tuple[str, list[str]]] = []
+    if rt_expected:
+        required_arcs.append(("runtime.tar.zst", rt_expected))
+    if ad_expected:
+        required_arcs.append(("admit.tar.zst", ad_expected))
+    if tier == "admit":
+        if remote.get("tier") != "admit":
+            return f"manifest tier is `{remote.get('tier')}`, expected `admit`"
+        if set(archives.keys()) != {"admit.tar.zst"}:
+            return f"admit manifest archives must be `['admit.tar.zst']`, got `{sorted(archives)}`"
+    elif tier == "runtime":
+        if remote.get("tier") not in (None, "runtime"):
+            return f"manifest tier is `{remote.get('tier')}`, expected `runtime`"
+        if remote.get("tier") == "runtime" and set(archives.keys()) != {"runtime.tar.zst"}:
+            return f"runtime manifest archives must be `['runtime.tar.zst']`, got `{sorted(archives)}`"
+    for arc, exp_parts in required_arcs:
+        meta = archives.get(arc)
+        if not isinstance(meta, dict):
+            return f"missing archive entry `{arc}`"
+        if not SHA256_RE.match(str(meta.get("sha256") or "")):
+            return f"missing or invalid sha256 for `{arc}`"
+        raw_bytes = meta.get("bytes")
+        if not isinstance(raw_bytes, int) or isinstance(raw_bytes, bool) or raw_bytes <= 0:
+            return f"missing or non-positive bytes for `{arc}`"
+        declared = meta.get("parts")
+        if not isinstance(declared, list) or sorted(declared) != exp_parts:
+            return f"archive `{arc}` parts `{declared}` do not match expected `{exp_parts}`"
+    return ""
+
+
+class _SafeHeadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        old_parts = urllib.parse.urlsplit(req.full_url)
+        new_parts = urllib.parse.urlsplit(resolved)
+        same_origin = (
+            old_parts.scheme.lower() == new_parts.scheme.lower()
+            and old_parts.netloc.lower() == new_parts.netloc.lower()
+        )
+        new_headers = {
+            k: v for k, v in req.header_items()
+            if k.lower() != "host" and (same_origin or k.lower() != "authorization")
+        }
+        return urllib.request.Request(resolved, headers=new_headers, method=req.get_method())
+
+
+def _safe_head_open(req, timeout=20):
+    return urllib.request.build_opener(_SafeHeadRedirectHandler()).open(req, timeout=timeout)
+
+
+def _verify_hf_archive_blobs(
+    task_id: str,
+    remote: dict,
+    expected_parts: dict,
+    hf_repo: str,
+    hf_rev: str,
+    hf_token: str,
+    *,
+    opener=None,
+) -> tuple[bool, str]:
+    archives = remote.get("archives") or {}
+    needed = []
+    if any(rel in RUNTIME_PARTS for rel in expected_parts):
+        needed.append("runtime.tar.zst")
+    if any(rel not in RUNTIME_PARTS for rel in expected_parts):
+        needed.append("admit.tar.zst")
+    open_fn = opener if opener is not None else _safe_head_open
+    headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache"}
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    for arc in needed:
+        expected_bytes = int((archives.get(arc) or {}).get("bytes") or 0)
+        url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/{arc}"
+        req = urllib.request.Request(url, headers=headers, method="HEAD")
+        try:
+            with open_fn(req, timeout=20) as resp:
+                status = getattr(resp, "status", 200)
+                if status != 200:
+                    return False, f"❌ Archive `{arc}` returned HTTP {status} at `{hf_repo}` @ `{hf_rev}`"
+                resp_headers = getattr(resp, "headers", None) or {}
+                cl = resp_headers.get("Content-Length") if hasattr(resp_headers, "get") else None
+                if cl is None or not str(cl).strip().isdigit():
+                    return (
+                        False,
+                        f"❌ Archive `{arc}` missing valid Content-Length at `{hf_repo}` @ `{hf_rev}` ({cl!r})",
+                    )
+                if int(str(cl).strip()) != expected_bytes:
+                    return (
+                        False,
+                        f"❌ Archive `{arc}` byte size mismatch at `{hf_repo}` @ `{hf_rev}` ({int(str(cl).strip())} != {expected_bytes})",
+                    )
+        except urllib.error.HTTPError as exc:
+            return False, f"❌ Archive `{arc}` not accessible at `{hf_repo}` @ `{hf_rev}` (HTTP {exc.code})"
+        except Exception as exc:
+            return False, f"❌ Could not verify archive `{arc}` at `{hf_repo}` @ `{hf_rev}` ({type(exc).__name__})"
+    return True, ""
+
+
 def verify_hf_manifest(
     task_id: str,
     data_json: dict,
@@ -328,6 +538,8 @@ def verify_hf_manifest(
     hf_rev: str,
     hf_token: str,
     *,
+    tier: str = "both",
+    verify_blobs: bool = False,
     opener=None,
 ) -> tuple[bool, str, dict | None]:
     url = f"{HF_ENDPOINT}/datasets/{hf_repo}/resolve/{urllib.parse.quote(hf_rev, safe='')}/{task_id}/manifest.json"
@@ -335,7 +547,7 @@ def verify_hf_manifest(
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
-    open_fn = opener if opener is not None else urllib.request.urlopen
+    open_fn = opener if opener is not None else _safe_head_open
     try:
         with open_fn(req, timeout=20) as resp:
             status = getattr(resp, "status", 200)
@@ -359,18 +571,31 @@ def verify_hf_manifest(
         return False, f"❌ Malformed local `data.json` (missing non-empty `parts`)", None
     if not isinstance(remote_parts, dict) or not remote_parts:
         return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}`", None
-    if set(local_parts) != set(remote_parts):
-        missing = sorted(set(local_parts) - set(remote_parts))
-        extra = sorted(set(remote_parts) - set(local_parts))
+
+    if tier == "runtime":
+        expected_parts = {rel: entry for rel, entry in local_parts.items() if rel in RUNTIME_PARTS}
+    elif tier == "admit":
+        expected_parts = {rel: entry for rel, entry in local_parts.items() if rel not in RUNTIME_PARTS}
+    else:
+        expected_parts = local_parts
+
+    if not expected_parts:
+        return False, f"❌ Local `data.json` has no parts for tier `{tier}`", remote
+
+    legacy_combined_runtime = tier == "runtime" and remote.get("tier") is None
+    if not legacy_combined_runtime and set(expected_parts) != set(remote_parts):
+        missing = sorted(set(expected_parts) - set(remote_parts))
+        extra = sorted(set(remote_parts) - set(expected_parts))
         diff_bits = []
         if missing:
             diff_bits.append("missing: " + ", ".join(missing[:4]))
         if extra:
             diff_bits.append("extra: " + ", ".join(extra[:4]))
         return False, f"❌ Part set mismatch at `{hf_repo}` @ `{hf_rev}` ({'; '.join(diff_bits)})", remote
+
     mismatches = [
         rel
-        for rel, entry in sorted(local_parts.items())
+        for rel, entry in sorted(expected_parts.items())
         if not isinstance(entry, dict)
         or not isinstance(remote_parts.get(rel), dict)
         or remote_parts[rel].get("sha256") != entry.get("sha256")
@@ -378,15 +603,133 @@ def verify_hf_manifest(
     ]
     if mismatches:
         return False, f"❌ SHA-256 mismatch at `{hf_repo}` @ `{hf_rev}` for: {', '.join(mismatches[:4])}", remote
-    archives = remote.get("archives") if isinstance(remote, dict) else {}
-    rt_mb = ((archives or {}).get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
-    ad_mb = ((archives or {}).get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+
+    if remote.get("task_id") != task_id:
+        return False, f"❌ Task ID mismatch at `{hf_repo}` @ `{hf_rev}` (`{remote.get('task_id')}` != `{task_id}`)", remote
+
+    arc_err = _validate_manifest_archives(remote, expected_parts, tier=tier)
+    if arc_err:
+        return False, f"❌ Malformed `manifest.json` at `{hf_repo}` @ `{hf_rev}` ({arc_err})", remote
+    if verify_blobs:
+        blob_ok, blob_err = _verify_hf_archive_blobs(
+            task_id, remote, expected_parts, hf_repo, hf_rev, hf_token, opener=opener
+        )
+        if not blob_ok:
+            return False, blob_err, remote
+    archives = remote.get("archives") or {}
+    if tier == "runtime":
+        rt_mb = (archives.get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+        return True, f"✅ Verified runtime at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB)", remote
+    if tier == "admit":
+        ad_mb = (archives.get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+        return True, f"✅ Verified reference at `{hf_repo}` @ `{hf_rev}` (`admit` {ad_mb:.1f} MiB)", remote
+    rt_mb = (archives.get("runtime.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
+    ad_mb = (archives.get("admit.tar.zst") or {}).get("bytes", 0) / (1024 * 1024)
     return True, f"✅ Verified at `{hf_repo}` @ `{hf_rev}` (`runtime` {rt_mb:.1f} MiB, `admit` {ad_mb:.1f} MiB)", remote
 
 
+def verify_hf_dual_manifests(
+    task_id: str,
+    data_json: dict,
+    pr_body: str,
+    hf_token: str,
+    *,
+    force_main: bool = False,
+    verify_blobs: bool = False,
+    opener=None,
+) -> tuple[bool, str, dict]:
+    need_rt, need_ad = required_tiers(data_json)
+    if force_main:
+        msgs = []
+        rt_rem = None
+        ad_rem = None
+        all_ok = True
+        if need_rt:
+            ok_rt, msg_rt, rt_rem = verify_hf_manifest(
+                task_id, data_json, DEFAULT_HF_REPO, "main", hf_token,
+                tier="runtime", verify_blobs=verify_blobs, opener=opener
+            )
+            all_ok = all_ok and ok_rt
+            msgs.append(msg_rt)
+            if not ok_rt and rt_rem is None:
+                return False, msg_rt, {"mode": "dual" if need_ad else "single", "runtime": None, "admit": None, "binding": ""}
+        if need_ad:
+            ok_ad, msg_ad, ad_rem = verify_hf_manifest(
+                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
+            )
+            all_ok = all_ok and ok_ad
+            msgs.append(msg_ad)
+        return all_ok, " · ".join(msgs), {
+            "mode": "dual" if need_ad else "single",
+            "runtime": rt_rem,
+            "admit": ad_rem,
+            "binding": hf_binding_digest(rt_rem, ad_rem) if all_ok else "",
+        }
+
+    refs = parse_hf_references(pr_body)
+    if refs["mode"] == "error":
+        return False, f"❌ {refs['error']}", {"mode": "error", "runtime": None, "admit": None, "binding": ""}
+    if refs["mode"] == "dual":
+        msgs = []
+        rt_rem = None
+        ad_rem = None
+        all_ok = True
+        if need_rt:
+            rt = refs["runtime"]
+            ok_rt, msg_rt, rt_rem = verify_hf_manifest(
+                task_id, data_json, rt["repo"], rt["rev"], hf_token,
+                tier="runtime", verify_blobs=verify_blobs, opener=opener
+            )
+            all_ok = all_ok and ok_rt
+            msgs.append(msg_rt)
+        if need_ad:
+            ad = refs["admit"]
+            ok_ad, msg_ad, ad_rem = verify_hf_manifest(
+                task_id, data_json, ad["repo"], ad["rev"], hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
+            )
+            all_ok = all_ok and ok_ad
+            msgs.append(msg_ad)
+        return all_ok, " · ".join(msgs), {
+            "mode": "dual",
+            "runtime": rt_rem,
+            "admit": ad_rem,
+            "binding": hf_binding_digest(rt_rem, ad_rem) if all_ok else "",
+        }
+
+    rt = refs["runtime"]
+    if rt["repo"] == DEFAULT_HF_REPO and need_ad:
+        ok_rt, msg_rt, rt_rem = verify_hf_manifest(
+            task_id, data_json, rt["repo"], rt["rev"], hf_token,
+            tier="runtime", verify_blobs=verify_blobs, opener=opener
+        )
+        if isinstance(rt_rem, dict) and rt_rem.get("tier") == "runtime":
+            ok_ad, msg_ad, ad_rem = verify_hf_manifest(
+                task_id, data_json, DEFAULT_HF_ADMIT_REPO, "main", hf_token,
+                tier="admit", verify_blobs=verify_blobs, opener=opener
+            )
+            all_ok = ok_rt and ok_ad
+            return all_ok, f"{msg_rt} · {msg_ad}", {
+                "mode": "dual",
+                "runtime": rt_rem,
+                "admit": ad_rem,
+                "binding": hf_binding_digest(rt_rem, ad_rem) if all_ok else "",
+            }
+    ok, msg, rem = verify_hf_manifest(
+        task_id, data_json, rt["repo"], rt["rev"], hf_token,
+        tier="both", verify_blobs=verify_blobs, opener=opener
+    )
+    return ok, msg, {
+        "mode": "single",
+        "runtime": rem,
+        "admit": None,
+        "binding": hf_binding_digest(rem, runtime_repo=rt["repo"]) if ok else "",
+    }
+
+
 def check_hf_manifest(task_id: str, data_json: dict, pr_body: str, hf_token: str, opener=None) -> str:
-    hf_repo, hf_rev, _ = parse_hf_reference(pr_body)
-    _, msg, _ = verify_hf_manifest(task_id, data_json, hf_repo, hf_rev, hf_token, opener=opener)
+    _, msg, _ = verify_hf_dual_manifests(task_id, data_json, pr_body, hf_token, opener=opener)
     return msg
 
 

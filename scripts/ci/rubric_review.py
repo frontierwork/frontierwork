@@ -538,22 +538,24 @@ def render_approval_comment(
     repo: str,
     assignee: str = "",
     proposer: str = "",
+    intake_note: str = "",
 ) -> str:
     mention = f" (paired contact: {assignee})" if assignee else ""
     cc_line = f"\ncc {proposer}\n" if proposer else ""
+    intake_block = f"\n{intake_note.strip()}\n" if intake_note and intake_note.strip() else ""
     if track == "track-b":
         return (
             f"### ✅ Proposal Approved — Track B (Domain Expert Co-Creation){mention}\n\n"
             "Thank you for proposing a real professional workflow for FrontierWork! "
-            "Your proposal has been approved (`proposal:accepted`).\n\n"
+            "Your proposal has been approved (`proposal:accepted`).\n"
+            f"{intake_block}\n"
             "#### What happens next (zero GitHub / Docker required)\n"
             "1. **No GitHub, Hugging Face, or Docker setup is needed on your side.** "
             "A paired Core Contributor will reach out using the email or Discord handle you submitted in the proposal form.\n"
-            "2. Please prepare a private shared folder link (for example, Google Drive or an institutional file share) containing:\n"
-            "   - The **desensitized starting project archive** (remove credentials/tokens, personal data, internal hostnames, and unlicensed files).\n"
+            "2. Upload your project materials to your private upload folder containing:\n"
+            "   - Your **desensitized project (`before/` and `after/`)** — the pre-change starting workspace and your finished copy (remove credentials/tokens, personal data, internal hostnames, `.git/`, and unlicensed files; only kept `after/`? Include starting-state notes so we can help reconstruct `before/`).\n"
             "   - The **natural original request** (one concise paragraph, not a step-by-step checklist).\n"
             "   - Your **acceptance and rejection boundaries** (what makes a delivery acceptable, and what broken behaviors or shortcuts would cause you to reject it).\n"
-            "   - Optional: your **finished project directory** so the paired engineer can build the reference run and independent controls.\n"
             "3. Your paired Core Contributor will build the container environment, deterministic checks, admission controls, and paired HF/GitHub PRs, then invite you for a short **Final QC** before merge.\n\n"
             "Questions? Reach us anytime on [Discord](https://discord.gg/Jt4mNxtAAn) (`#fw-tasks`) or `jeffzhizhouw@hkust-gz.edu.cn`.\n"
             f"{cc_line}"
@@ -561,7 +563,8 @@ def render_approval_comment(
     repo_name = repo.split("/")[-1]
     return (
         f"### ✅ Proposal Approved — Track A (Independent Engineering){mention}\n\n"
-        "Your proposal has been approved (`proposal:accepted`)! You can now build and submit the task PR.\n\n"
+        "Your proposal has been approved (`proposal:accepted`)! You can now build and submit the task PR.\n"
+        f"{intake_block}\n"
         "#### Next Steps (Track A)\n"
         "1. **Fork the repository and clone your fork**:\n"
         f"   - Fork `https://github.com/{repo}` to your own GitHub account (or run `gh repo fork {repo} --clone`).\n"
@@ -571,19 +574,18 @@ def render_approval_comment(
         "   python3 -m frontierwork new <task-id>\n"
         "   ```\n"
         "   *(Tip: if you use Claude Code, Codex, Cursor, or Antigravity, ask it to follow `AGENTS.md` and `skills/package-task/SKILL.md`.)*\n"
-        "2. **Verify locally in Docker**:\n"
+        "2. **Pack FIRST, then verify locally in Docker** (`save` must run before `admit --docker` so `data.json`/`.gitignore` are captured in `admission.json`):\n"
         "   ```bash\n"
         "   python3 -m frontierwork image\n"
+        "   python3 -m frontierwork save tasks/<task-id>\n"
         "   python3 -m frontierwork admit --docker tasks/<task-id>\n"
         "   python3 -m frontierwork check\n"
         "   ```\n"
-        "3. **Pack and submit task data via Hugging Face Pull Request** (all `tasks/` store workspace, fixture, reference, and control payloads in `frontierwork/frontierwork-data`; first click **Agree and access dataset** once at `https://huggingface.co/datasets/frontierwork/frontierwork-data`, see `skills/sync-data/SKILL.md`):\n"
+        "3. **Submit task data via two-tier Hugging Face Pull Requests** (`runtime.tar.zst` -> auto-gated `frontierwork/frontierwork-data`; `admit.tar.zst` -> manual-gated `frontierwork/frontierwork-reference`, personal private `--staging-repo`, or your private Google Drive intake folder; see `skills/sync-data/SKILL.md`):\n"
         "   ```bash\n"
-        "   python3 -m frontierwork save tasks/<task-id>\n"
-        "   python3 -m frontierwork check\n"
         "   HF_TOKEN=... python3 skills/sync-data/sync.py push tasks/<task-id>\n"
         "   ```\n"
-        "   Record the printed `refs/pr/<N>` in your GitHub PR template.\n"
+        "   Record both returned refs (`refs/pr/<N>` and `refs/pr/<M>`) in your GitHub PR template.\n"
         f"4. **Push to your fork and open one Pull Request** against `{repo}` `main` with `[metadata].release = \"candidate\"`, reference **`Proposal: #{issue_number}`**, and complete `.github/PULL_REQUEST_TEMPLATE.md`.\n\n"
         "Questions? Ask anytime in [Discord](https://discord.gg/Jt4mNxtAAn) (`#fw-tasks`).\n"
         f"{cc_line}"

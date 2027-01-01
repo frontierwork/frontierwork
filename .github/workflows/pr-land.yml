@@ -90,6 +90,8 @@ jobs:
           HF_WRITE_TOKEN: ${{ secrets.HF_WRITE_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_WRITE_TOKEN || secrets.HF_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GDRIVE_BRIDGE_URL: ${{ secrets.GDRIVE_BRIDGE_URL }}
+          GDRIVE_BRIDGE_SECRET: ${{ secrets.GDRIVE_BRIDGE_SECRET }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           DRY_RUN: ${{ needs.gate.outputs.dry_run }}
           LAND_LITE: ${{ needs.gate.outputs.lite }}

@@ -54,8 +54,8 @@ SAMPLE_MANIFEST = {
         "environment/workspace": {"sha256": PART_SHA, "bytes": 4096, "files": 3},
     },
     "archives": {
-        "runtime.tar.zst": {"bytes": 2097152, "sha256": "b" * 64},
-        "admit.tar.zst": {"bytes": 1048576, "sha256": "c" * 64},
+        "runtime.tar.zst": {"bytes": 2097152, "sha256": "b" * 64, "parts": ["environment/workspace"]},
+        "admit.tar.zst": {"bytes": 1048576, "sha256": "c" * 64, "parts": ["solution/files"]},
     },
 }
 SAMPLE_TASK_TOML = (
@@ -525,6 +525,8 @@ class ProviderConfirmTest(unittest.TestCase):
                 return 200, rev_list
             if method == "GET" and f"/commits/{pr['head']['sha']}/check-runs" in path:
                 return 200, {"check_runs": runs}
+            if method == "GET" and "/contents/" in path and path.split("?")[0].endswith("/data.json"):
+                return 404, {"message": "Not Found"}
             if method == "GET" and path.endswith("/issues/4"):
                 return 200, prop_obj
             if method == "GET" and path.endswith("/issues/4/comments?per_page=100"):
@@ -2230,6 +2232,8 @@ class SiblingReadmissionLandTest(unittest.TestCase):
                         {"id": 2, "name": "proposal-gate", "status": "completed", "conclusion": "success"},
                     ]
                 }
+            if method == "GET" and "contents/tasks/zebra-new/data.json" in path:
+                return 200, _b64(json.dumps(SAMPLE_DATA_JSON))
             if method == "GET" and path.endswith("/issues/7"):
                 return 200, {"labels": [{"name": "new task"}, {"name": "waiting on provider"}]}
             if method == "POST" and path.endswith("/issues/7/comments"):

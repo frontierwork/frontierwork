@@ -664,6 +664,9 @@ class DataRules(Scratch):
         data.save(self.path)
         cache_dir = data.cache_dir_for(self.path.name)
         blobs = {p.name: p.read_bytes() for p in cache_dir.iterdir() if p.is_file()}
+        full_manifest = json.loads(blobs[data.ARCHIVE_MANIFEST].decode("utf-8"))
+        rt_manifest = json.dumps(data.split_manifest(full_manifest, data.RUNTIME_ARCHIVE)).encode("utf-8")
+        ad_manifest = json.dumps(data.split_manifest(full_manifest, data.ADMIT_ARCHIVE)).encode("utf-8")
         shutil.rmtree(cache_dir)
         kept = self.remove()
         opened = []
@@ -671,6 +674,10 @@ class DataRules(Scratch):
         def opener(url, _token=""):
             opened.append(url)
             name = url.rsplit("/", 1)[1]
+            if name == data.ARCHIVE_MANIFEST:
+                if data.DEFAULT_ADMIT_REPO in url:
+                    return io.BytesIO(ad_manifest)
+                return io.BytesIO(rt_manifest)
             if name not in blobs:
                 raise OSError("missing")
             return io.BytesIO(blobs[name])
@@ -685,8 +692,9 @@ class DataRules(Scratch):
         opened.clear()
         for rel in restored:
             shutil.rmtree(self.path / rel)
-        restored_pr = data.restore(self.path, revision="refs/pr/7", opener=opener)
+        restored_pr = data.restore(self.path, revision="refs/pr/23", admit_revision="refs/pr/7", opener=opener)
         self.assertEqual(sorted(restored_pr), sorted(kept))
+        self.assertTrue(any(u.endswith(f"/resolve/refs%2Fpr%2F23/{self.path.name}/{data.RUNTIME_ARCHIVE}") for u in opened))
         self.assertTrue(any(u.endswith(f"/resolve/refs%2Fpr%2F7/{self.path.name}/{data.ADMIT_ARCHIVE}") for u in opened))
         self.assertFalse((cache_dir / data.ADMIT_ARCHIVE).is_file())
 
