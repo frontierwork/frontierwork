@@ -36,6 +36,7 @@ DOCUMENTS = (
     "doc/admission-sheet.md",
     "doc/contribution-guide.md",
     "doc/data-storage-spec.md",
+    "doc/reference-access.md",
     "doc/ale-trajectory-analysis.md",
     "images/README.md",
     "rubrics/task-proposal.md",
