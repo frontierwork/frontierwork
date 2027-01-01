@@ -4,44 +4,43 @@
 
 - **Data Freeze**: 2027-02-28
 - **Scope**: 5 admitted tasks, 1 lite task (0 pts)
-- **Scoring Rules**: Track A `+10` (conserved across co-authors), Track B `+6` expert + `+4` engineering pair (conserved 6+4=10), PR deep review `+2` per reviewer (independent per reviewer; requires ≥ 1 merged task; capped at 16 pts), Maintainer bonus `+2` to `+4`, Lite tasks (`lite/`) `0` pts (Acknowledgements only)
-- **Authorship Tiers**: Project Leadership (unscored, listed separately), Core Contributors (≥ 40 pts), Contributors (≥ 12 pts), Acknowledgements (< 12 pts or voluntary opt-out). Within each contributor tier, members are ordered by descending total points.
+- **Scoring Rules**: Track A `+1.5` / task (conserved across co-authors), Track B `+1` domain expert + `+0.5` paired engineer (conserved `1+0.5=1.5`; paired engineers assigned by maintainers), Deep Review `+0.5` / 2 PRs (`+0.25` / PR, independent per invited formal reviewer; uncapped), Exceptional Task Bonus `+0.5` / task (maintainer-awarded), Lite tasks (`lite/`) `0` credits (Acknowledgements only)
+- **Authorship Tiers & Roles**: Project Leadership (unscored, listed separately), Core Contributors (≥ 4 credits), Contributors (≥ 1 credit, paper co-authorship eligible), Acknowledgements (< 1 credit or voluntary opt-out). Paired Engineer, Reviewer, and Senior Reviewer roles are invited or promoted by maintainers—not automatically granted by credits. Within each contributor tier, members are ordered by descending total credits.
 - **Source of Truth**: `contributors.toml` and `[metadata.credits]` in each admitted task's `task.toml`. Refresh with `python3 -m frontierwork sync` or export CSV/JSON/LaTeX with `python3 -m frontierwork credits`.
 
 ## Project Leadership
 
-Project Leads are listed separately from the point-based contributor tiers; their individual task and review records remain audited in the Task Credit Ledger below to preserve 10-point conservation.
+Project Leads are listed separately from the credit-based contributor tiers; their individual task and review records remain audited in the Task Credit Ledger below to preserve 1.5-credit conservation.
 
 | Name | Affiliations | Role |
 |---|---|---|
 | [Zhizhou Wang](https://jeffjeno.cn) ([@Jeffjeno](https://github.com/Jeffjeno)) | HKUST(GZ); Southwest Jiaotong University | Project Lead & Maintainer |
 | [Chenxu Du](https://github.com/Dcx-swjtu) ([@Dcx-swjtu](https://github.com/Dcx-swjtu)) | HKUST(GZ); Southwest Jiaotong University | Project Lead & Maintainer |
 
-## Core Contributors (≥ 40 pts)
+## Core Contributors (≥ 4 credits)
 
 _None yet._
 
-## Contributors (≥ 12 pts)
+## Contributors (≥ 1 credit)
 
 | # | Contributor | Affiliations | Merged Tasks | Task Pts | Review Pts | Bonus | Total |
 |---:|---|---|---:|---:|---:|---:|---:|
-| 1 | [Yiwei Weng](https://orcid.org/0009-0002-8512-3810) ([@1105623876](https://github.com/1105623876)) | Wuhan University; Shanghai Innovation Institute | 2 | 12 | 0 | 0 | **12** |
+| 1 | [Yiwei Weng](https://orcid.org/0009-0002-8512-3810) ([@1105623876](https://github.com/1105623876)) | Wuhan University; Shanghai Innovation Institute | 2 | 2 | 0 | 0 | **2** |
+| 2 | [Xuanwei Shi](https://github.com/sxw1174) ([@sxw1174](https://github.com/sxw1174)) | Tsinghua University | 1 | 1.5 | 0 | 0 | **1.5** |
 
 ## Acknowledgements
 
-| Contributor | Affiliations | Merged Tasks | Task Pts | Review Pts | Bonus | Total | Notes |
-|---|---|---:|---:|---:|---:|---:|---|
-| [Xuanwei Shi](https://github.com/sxw1174) ([@sxw1174](https://github.com/sxw1174)) | Tsinghua University | 1 | 10 | 0 | 0 | **10** | — |
+_None yet._
 
 ## Task Credit Ledger
 
-| Task | Track | PR | Base Allocation (10 pts conserved) | Reviewers (+2 each) | Bonus |
+| Task | Track | PR | Base Allocation (1.5 conserved) | Reviewers (+0.25/PR) | Bonus |
 |---|---|---:|---|---|---|
-| [active-inference-lacan-audit](tasks/active-inference-lacan-audit/) | Track B | [#26](https://github.com/frontierwork/frontierwork/pull/26) | Yiwei Weng (@1105623876) (provider +6), Zhizhou Wang (@Jeffjeno) (packager +4) | Chenxu Du (@Dcx-swjtu) (+2) | — |
-| [ingolstadt-gtfs-peak](tasks/ingolstadt-gtfs-peak/) | Track A | [#15](https://github.com/frontierwork/frontierwork/pull/15) | Chenxu Du (@Dcx-swjtu) (author +10) | Zhizhou Wang (@Jeffjeno) (+2) | — |
-| [lighthermes-memory-refactor](tasks/lighthermes-memory-refactor/) | Track B | [#18](https://github.com/frontierwork/frontierwork/pull/18) | Yiwei Weng (@1105623876) (provider +6), Zhizhou Wang (@Jeffjeno) (packager +4) | Chenxu Du (@Dcx-swjtu) (+2) | — |
-| [multienv-replay-reliability](tasks/multienv-replay-reliability/) | Track A | [#49](https://github.com/frontierwork/frontierwork/pull/49) | Xuanwei Shi (@sxw1174) (author +10) | — | — |
-| [slime-cua-rl](tasks/slime-cua-rl/) | Track A | [#7](https://github.com/frontierwork/frontierwork/pull/7) | Zhizhou Wang (@Jeffjeno) (author +10) | Chenxu Du (@Dcx-swjtu) (+2) | — |
+| [active-inference-lacan-audit](tasks/active-inference-lacan-audit/) | Track B | [#26](https://github.com/frontierwork/frontierwork/pull/26) | Yiwei Weng (@1105623876) (provider +1), Zhizhou Wang (@Jeffjeno) (packager +0.5) | Chenxu Du (@Dcx-swjtu) (+0.25) | — |
+| [ingolstadt-gtfs-peak](tasks/ingolstadt-gtfs-peak/) | Track A | [#15](https://github.com/frontierwork/frontierwork/pull/15) | Chenxu Du (@Dcx-swjtu) (author +1.5) | Zhizhou Wang (@Jeffjeno) (+0.25) | — |
+| [lighthermes-memory-refactor](tasks/lighthermes-memory-refactor/) | Track B | [#18](https://github.com/frontierwork/frontierwork/pull/18) | Yiwei Weng (@1105623876) (provider +1), Zhizhou Wang (@Jeffjeno) (packager +0.5) | Chenxu Du (@Dcx-swjtu) (+0.25) | — |
+| [multienv-replay-reliability](tasks/multienv-replay-reliability/) | Track A | [#49](https://github.com/frontierwork/frontierwork/pull/49) | Xuanwei Shi (@sxw1174) (author +1.5) | — | — |
+| [slime-cua-rl](tasks/slime-cua-rl/) | Track A | [#7](https://github.com/frontierwork/frontierwork/pull/7) | Zhizhou Wang (@Jeffjeno) (author +1.5) | Chenxu Du (@Dcx-swjtu) (+0.25) | — |
 
 ## Lite Tasks (0 pts · Acknowledgements)
 

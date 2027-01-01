@@ -2505,7 +2505,7 @@ class LiteLandingAndHfSyncTest(unittest.TestCase):
         bonus_toml = (
             SAMPLE_TASK_TOML
             + '\n[metadata.credits]\ntrack = "track-a"\nauthors = ["Jeffjeno"]\n'
-            + '\n[metadata.credits.bonus]\npoints = 2.0\nreason = "Hard"\napproved_by = "Jeffjeno"\n'
+            + '\n[metadata.credits.bonus]\npoints = 0.5\nreason = "Hard"\napproved_by = "Jeffjeno"\n'
         )
         h_bonus = helper._make_land_harness()
         orig_api = h_bonus["api_fn"]

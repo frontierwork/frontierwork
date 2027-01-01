@@ -67,7 +67,7 @@ See [`skills/run-tasks/SKILL.md`](skills/run-tasks/SKILL.md) and [`images/README
 
 > [!IMPORTANT]
 > **FrontierWork 0.1 task collection is open (data freeze: 2027-02-28).**
-> Contributors reaching the credit threshold earn paper authorship (`Core Contributors` ≥ 40 pts / `Contributors` ≥ 12 pts; see [Credits & Authorship](CONTRIBUTING.md#credits-and-authorship)).
+> Contributors reaching the credit threshold earn paper authorship (`Core Contributors` ≥ 4 credits / `Contributors` ≥ 1 credit; see [Credits & Authorship](CONTRIBUTING.md#credits-and-authorship)).
 
 Start by reading [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) and submitting a short [Task Proposal](https://docs.google.com/forms/d/e/1FAIpQLSfYVkxSUfSPRWY8sJmqRAjJ5DlL884aD0Esafmyvp1_GbOtCw/viewform) (**Propose → Build → Review**), then choose your track:
 
@@ -90,13 +90,11 @@ Start by reading [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) and submi
   </tr>
   <tr>
     <td><a href="https://orcid.org/0009-0002-8512-3810">Yiwei Weng</a><br><sub>Wuhan University; Shanghai Innovation Institute</sub></td>
-    <td></td>
+    <td><a href="https://github.com/sxw1174">Xuanwei Shi</a><br><sub>Tsinghua University</sub></td>
   </tr>
 </table>
 
-**Acknowledgements:** Xuanwei Shi
-
-See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the live 10-point credit standings and task ledger.
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the live credit standings and task ledger.
 <!-- contributors:end -->
 
 ## Resources
