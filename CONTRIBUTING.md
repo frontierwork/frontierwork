@@ -41,20 +41,21 @@ Read [What We Are Looking For](WHAT_WE_ARE_LOOKING_FOR.md) for the full design p
 
 ## Track B: zero-engineering handoff
 
-After your proposal is approved, a paired Core Contributor contacts you via the
-email or handle you submitted in the form (proposals and author profiles are
-published as GitHub Issues for community review; optional Supporting Files links
-remain private to maintainers). You only need to share four items via a private
-folder link:
+After your proposal is approved (`/approve`), FrontierWork provisions a private
+per-task upload folder and emails you the direct link (proposals and author
+profiles are published as GitHub Issues for community review; optional
+Supporting Files links remain private to maintainers). You only need to upload
+three items:
 
-1. The desensitized starting project archive (credentials, personal data,
-   internal hosts and unlicensed data removed).
+1. Your desensitized project (`before/` and `after/`) — the pre-change starting
+   workspace and your finished copy, with credentials, personal data, internal
+   hosts, `.git/`, and unlicensed files removed (keep existing project files,
+   configs, and quirks intact; if you only kept `after/`, we can help
+   reconstruct `before/`).
 2. The natural request you received (one short paragraph).
 3. Your acceptance and rejection boundaries in plain language: what makes a
    delivery acceptable, and what mistakes or shortcuts would cause you to send
    it back.
-4. Optional: your finished project directory so the engineer can construct the
-   reference run and independent controls.
 
 ## Track A: fork, build, verify and open a PR
 

@@ -149,8 +149,8 @@ function ensureReadmeFile_(folderId, issueNumber, folderName, track) {
   } else {
     lines.push(
       "Track B (Domain Expert Co-Creation):",
-      "- before/ : starting project directory (before your changes)",
-      "- after/  : finished project directory (optional if only before/ exists; strongly recommended)",
+      "- before/ : starting project directory before your changes",
+      "- after/  : finished project directory (only kept after/? include starting-state notes in task.md)",
       "- task.md : short task brief & plain-language acceptance criteria",
       "- Guide & template: https://frontierwork.github.io/blog/track-b-guide/"
     );
@@ -282,9 +282,9 @@ function buildTrackInstructions_(track) {
     ].join("\n");
   }
   return [
-    "What to upload (drag and drop files, .zip/.tar.zst archives, or folders directly):",
-    "- before/ — your starting project directory (before your changes)",
-    "- after/  — your finished project directory (optional if you only have before/, strongly recommended)",
+    "What to upload (files, .zip/.tar.zst archives, or project directories):",
+    "- before/ — starting project directory before your changes",
+    "- after/  — finished project directory (only kept after/? include starting-state notes in task.md)",
     "- task.md — short task brief & plain-language acceptance criteria",
     "  Guide & template: https://frontierwork.github.io/blog/track-b-guide/",
   ].join("\n");
